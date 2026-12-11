@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import json
 import logging
 import threading
 import time
@@ -13,6 +14,7 @@ import traceback
 import uuid
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from ..config import load_mappings, load_settings
@@ -173,13 +175,34 @@ class JobManager:
                 reader = src.open(str(x["source_object"]), columns=list(cols))   # e.g. Salesforce: query only these
             else:
                 reader = src.open(str(x["source_object"]))
-            job.result = {"extract": extract_to_table(
-                reader, hub.get(str(x.get("target_connection") or "")), str(x.get("table") or ""),
-                columns=cols, mode=str(x.get("mode") or "replace"),
-                limit=int(x["limit"]) if x.get("limit") else None)}
+            entry = {"ts": datetime.now().isoformat(timespec="seconds"), "source": src.name,
+                     "object": str(x["source_object"]), "target": str(x.get("target_connection") or ""),
+                     "table": str(x.get("table") or ""), "mode": str(x.get("mode") or "replace")}
+            try:
+                job.result = {"extract": extract_to_table(
+                    reader, hub.get(str(x.get("target_connection") or "")), str(x.get("table") or ""),
+                    columns=cols, mode=str(x.get("mode") or "replace"),
+                    limit=int(x["limit"]) if x.get("limit") else None)}
+            except Exception as exc:
+                self._record_extract(settings, {**entry, "status": "failed", "rows": 0, "error": str(exc)[:300]})
+                raise
+            r = job.result["extract"]
+            self._record_extract(settings, {**entry, "status": "ok", "rows": r["rows"], "columns": len(r["columns"]),
+                                            "seconds": r["seconds"]})
         finally:
             hub.close()
         return 0
+
+    @staticmethod
+    def _record_extract(settings, entry: dict) -> None:
+        """Append one line per extract so the Results page can report on them later."""
+        try:
+            root = Path(settings.run.output_dir)
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / "extract_history.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry) + "\n")
+        except OSError:
+            pass
 
     def _transform(self, job: Job, p: dict) -> int:
         from ..config import _parse_object

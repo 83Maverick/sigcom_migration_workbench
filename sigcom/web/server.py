@@ -401,6 +401,57 @@ class App(ToolsMixin):
                         "has_summary": summary is not None})
         return {"runs": out}
 
+    def report(self, q: dict) -> dict:
+        """Extract or load activity as flat rows, filtered by date range, status and object/table text."""
+        def one(key: str) -> str:
+            return ((q.get(key) or [""])[0] or "").strip()
+        kind, status, text = one("type") or "load", one("status"), one("text").lower()
+        date_from, date_to = one("from"), one("to")          # YYYY-MM-DD, inclusive
+        root = Path(self.settings().run.output_dir)
+        rows: list[dict] = []
+        if kind == "extract":
+            try:
+                lines = (root / "extract_history.jsonl").read_text(encoding="utf-8").splitlines()
+            except OSError:
+                lines = []
+            for ln in lines:
+                try:
+                    e = json.loads(ln)
+                except ValueError:
+                    continue
+                rows.append({"when": e.get("ts", ""), "source": e.get("source", ""), "object": e.get("object", ""),
+                             "target": e.get("target", ""), "table": e.get("table", ""), "mode": e.get("mode", ""),
+                             "rows": e.get("rows", 0), "status": e.get("status", ""), "error": e.get("error", "")})
+        elif kind == "load":
+            for d in (sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []):
+                s = self._summary(d)
+                when = ""
+                m = re.match(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", d.name)
+                if m:
+                    when = f"{m[1]}-{m[2]}-{m[3]}T{m[4]}:{m[5]}:{m[6]}"
+                for o in (s or {}).get("objects", []):
+                    problems = o.get("load_failed", 0) + o.get("rejected", 0) + o.get("duplicates", 0)
+                    rows.append({"when": when, "run": d.name, "mode": "dry run" if d.name.endswith("_dryrun") else "live",
+                                 "object": o.get("object", ""), "target": o.get("target_object", ""),
+                                 "source_rows": o.get("source_rows", 0), "loaded": o.get("loaded", 0),
+                                 "rejected": o.get("rejected", 0), "duplicates": o.get("duplicates", 0),
+                                 "load_failed": o.get("load_failed", 0),
+                                 "status": "failed" if problems else "ok"})
+        else:
+            raise ApiError("type must be 'extract' or 'load'")
+        if kind == "load" and one("mode") in ("live", "dry run"):
+            rows = [r for r in rows if r["mode"] == one("mode")]
+        if status in ("ok", "failed"):
+            rows = [r for r in rows if r["status"] == status]
+        if date_from:
+            rows = [r for r in rows if r["when"][:10] >= date_from]
+        if date_to:
+            rows = [r for r in rows if r["when"][:10] <= date_to]
+        if text:
+            rows = [r for r in rows if text in " ".join(str(v) for v in r.values()).lower()]
+        rows.sort(key=lambda r: r["when"], reverse=True)
+        return {"type": kind, "columns": list(rows[0]) if rows else [], "rows": rows}
+
     @staticmethod
     def _summary(run_dir: Path) -> Optional[dict]:
         try:
@@ -463,6 +514,7 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/jobs", lambda m, q, b: app.start_job(b)),
         R("GET", r"/api/jobs/([a-f0-9]+)", lambda m, q, b: app.get_job(m[0], int((q.get("from") or ["0"])[0]))),
         R("GET", r"/api/jobs", lambda m, q, b: {"current": (app.jobs.current().snapshot() if app.jobs.current() else None)}),
+        R("GET", r"/api/report", lambda m, q, b: app.report(q)),
         R("GET", r"/api/runs", lambda m, q, b: app.runs()),
         R("GET", r"/api/runs/([^/]+)", lambda m, q, b: app.run_detail(m[0])),
     ]

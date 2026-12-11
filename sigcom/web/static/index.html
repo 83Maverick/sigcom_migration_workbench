@@ -2328,6 +2328,7 @@ function statsTable(stats) {
 async function viewResults(_, main) {
   const r = await api("GET", "/api/runs");
   main.append(pipelineBar("results"), h("h2", {}, "Results"), h("p", {class: "sub"}, `Every run is saved in ${S.state.output_dir} with its files, so you can review and download them any time.`));
+  main.append(reportCard());
   if (!r.runs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📊"), h("b", {}, "No runs yet"), h("p", {}, "Results of every dry run and live load will show up here."), h("a", {class: "btn primary", href: "#/run"}, "Go to Run")));
   let kind = "all";
   const box = searchBox(main, "tbody tr", (tr) => kind === "all" || tr.dataset.kind === kind);
@@ -2339,6 +2340,32 @@ async function viewResults(_, main) {
       h("td", {}, run.objects.join(", ")), h("td", {class: "num"}, run.loaded), h("td", {class: "num"}, run.failed ? h("span", {class: "badge warn"}, run.failed) : 0),
       h("td", {}, h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(run.id)}, "Open"),
         h("a", {class: "btn sm", style: "margin-left:6px", href: `/api/runs/${encodeURIComponent(run.id)}/zip`}, "ZIP"))))))));
+}
+/* Report tool: extract or load activity, filtered, shown on screen and downloadable as CSV */
+function reportCard() {
+  const type = h("select", {}, h("option", {value: "load"}, "Load report"), h("option", {value: "extract"}, "Extract report"));
+  const from = h("input", {type: "date"}), to = h("input", {type: "date"});
+  const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Failed / has problems"));
+  const mode = h("select", {}, h("option", {value: ""}, "Live + dry runs"), h("option", {value: "live"}, "Live only"), h("option", {value: "dry run"}, "Dry runs only"));
+  const text = h("input", {placeholder: "Object, table or source contains…"});
+  const out = h("div", {style: "margin-top:10px"}); let data = null;
+  const field = (label, el) => h("div", {style: "display:flex;flex-direction:column;gap:3px"}, h("label", {style: "margin:0;font-size:12px"}, label), el);
+  const modeBox = field("Run type", mode);
+  type.onchange = () => { modeBox.style.display = type.value === "load" ? "" : "none"; data = null; out.replaceChildren(); };
+  async function generate() {
+    out.replaceChildren(h("span", {class: "hint"}, "Loading…"));
+    const qs = new URLSearchParams({type: type.value, from: from.value, to: to.value, status: status.value, mode: type.value === "load" ? mode.value : "", text: text.value});
+    try { data = await api("GET", "/api/report?" + qs); } catch (e) { return out.replaceChildren(h("div", {class: "note err"}, e.message)); }
+    if (!data.rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "extract" ? "No extracts match. Extracts are recorded from now on, so earlier ones will not appear." : "No load runs match these filters."));
+    out.replaceChildren(h("div", {class: "scroll", style: "max-height:40vh"}, h("table", {}, h("thead", {}, h("tr", {}, data.columns.map(c => h("th", {}, c)))),
+      h("tbody", {}, data.rows.map(r => h("tr", {}, data.columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : ""}, r[c] ?? ""))))))),
+      h("p", {class: "hint"}, `${data.rows.length} row(s)`));
+  }
+  const dl = h("button", {onclick: async () => { if (!data) await generate(); if (data && data.rows.length) csvDownload({columns: data.columns, rows: data.rows.map(r => data.columns.map(c => r[c]))}, `${type.value}-report.csv`); }}, "Download CSV");
+  return h("div", {class: "card", style: "margin-bottom:14px"}, h("h3", {style: "margin-top:0"}, "Report"),
+    h("p", {class: "hint", style: "margin-top:0"}, "Pick a report type and filters, then view it here or download it as a CSV."),
+    h("div", {class: "row", style: "align-items:flex-end;flex-wrap:wrap;gap:10px"}, field("Report", type), field("From", from), field("To", to), field("Status", status), modeBox, field("Search", text),
+      h("button", {class: "primary", onclick: generate}, "Generate"), dl), out);
 }
 async function viewRunDetail(id, main) {
   const r = await api("GET", `/api/runs/${encodeURIComponent(id)}`);
