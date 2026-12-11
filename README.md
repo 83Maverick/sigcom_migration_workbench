@@ -117,8 +117,11 @@ from template* (or **Use** on the Templates page); **Export** gives a plain mapp
 pick your own.
 
 The server listens on `127.0.0.1` only, rejects non-loopback `Host` headers, and requires an
-`X-Sigcom-UI` header on every write. There is **no login**: do not expose it on a network
-(use an SSH tunnel if you must reach it remotely).
+`X-Sigcom-UI` header on every write. Users **sign in** with local accounts (the first visit creates the
+administrator; admins add users under *Users*). Passwords are stored as salted scrypt hashes in
+`config/users.json` (gitignored); every sign-in, user or connection change and job is recorded in
+`output/audit_log.jsonl` and shown under *Results → Activity*. Sign-in is not encryption: still keep it on
+`127.0.0.1`, an SSH tunnel or an HTTPS reverse proxy.
 
 ## Project layout
 

@@ -47,6 +47,7 @@ class Job:
         self.result: dict = {}
         self.exit_code: Optional[int] = None
         self.started = time.time()
+        self.user = ""
         self.finished: Optional[float] = None
         self._lock = threading.Lock()
 
@@ -59,7 +60,7 @@ class Job:
             lines = self.lines[since:]
         return {"id": self.id, "action": self.action, "status": self.status, "exit_code": self.exit_code,
                 "lines": lines, "next": since + len(lines), "result": self.result,
-                "params": self.params, "started": self.started, "finished": self.finished}
+                "params": self.params, "started": self.started, "finished": self.finished, "user": self.user}
 
 
 class JobManager:
@@ -68,19 +69,22 @@ class JobManager:
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._running: Optional[Job] = None
+        self.audit = lambda user, action, detail="": None      # set by the web app: who ran what
 
     def current(self) -> Optional[Job]:
         return self._running if self._running and self._running.status in ("queued", "running") else None
 
-    def start(self, action: str, params: dict) -> Job:
+    def start(self, action: str, params: dict, user: str = "") -> Job:
         if action not in ("validate", "plan", "run", "extract", "transform"):
             raise ConfigError(f"unknown job action '{action}'")
         with self._lock:
             if self.current():
                 raise ConfigError(f"job {self._running.id} ({self._running.action}) is still running")
             job = Job(action, params)
+            job.user = user
             self.jobs[job.id] = job
             self._running = job
+        self.audit(user, f"{action}_started", self._describe(job))
         threading.Thread(target=self._work, args=(job,), daemon=True, name=f"job-{job.id}").start()
         return job
 
@@ -106,6 +110,19 @@ class JobManager:
         finally:
             root.removeHandler(handler)
             job.finished = time.time()
+            self.audit(job.user, f"{job.action}_{job.status}", self._describe(job))
+
+    @staticmethod
+    def _describe(job: Job) -> str:
+        p = job.params
+        if job.action == "extract":
+            x = p.get("extract") or {}
+            return f"{x.get('source_connection')}:{x.get('source_object')} -> {x.get('target_connection')}.{x.get('table')}"
+        if job.action == "transform":
+            x = p.get("transform") or {}
+            return f"{x.get('db_connection')}: build {x.get('load_table')}"
+        mode = "dry run" if p.get("dry_run", True) else "LIVE"
+        return f"{mode}: {', '.join(p.get('objects') or ['all mappings'])}"
 
     def _project(self):
         settings = load_settings(self.settings_path)

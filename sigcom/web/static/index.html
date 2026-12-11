@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/logo-mark.svg">
-<title>Sigcom Migration Workbench</title>
+<title>SMW · Sigcom Migration Workbench</title>
 <style>
 :root{
   --bg:#f3f5f8; --panel:#ffffff; --ink:#1f2d3d; --mute:#5f6f82; --line:#d9dfe7; --soft:#eef2f7;
@@ -26,7 +26,7 @@ body{margin:0;font:13.5px/1.5 "Segoe UI",Inter,system-ui,-apple-system,Roboto,sa
 /* ---- top bar */
 .top{height:48px;background:var(--top);color:var(--top-ink);display:flex;align-items:center;gap:14px;padding:0 16px;position:sticky;top:0;z-index:30}
 .top .logo{width:30px;height:30px;display:grid;place-items:center}
-.top .name{font-weight:600;font-size:15px;letter-spacing:.01em} .top .svc{opacity:.75;font-size:13px;padding-left:14px;border-left:1px solid rgba(255,255,255,.25)}
+.top .name{font-weight:600;font-size:15px;letter-spacing:.01em;display:flex;align-items:baseline;gap:10px} .top .name .smw{font-size:17px;font-weight:800;letter-spacing:.08em} .top .name .full{font-weight:500;font-size:13px;opacity:.7;padding-left:10px;border-left:1px solid rgba(255,255,255,.25)}@media(max-width:700px){.top .name .full{display:none}} .top .svc{opacity:.75;font-size:13px;padding-left:14px;border-left:1px solid rgba(255,255,255,.25)}
 .top .grow{flex:1} .top .env{font-size:12px;opacity:.7}
 .top button{background:transparent;border:1px solid rgba(255,255,255,.3);color:var(--top-ink);padding:4px 12px;border-radius:4px;font-size:12.5px}
 .top button:hover{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.55)}
@@ -349,15 +349,20 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 .ctiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 .ctile{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink);transition:.15s}
 .ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile>div{flex:1;min-width:0} .ctile b,.ctile>div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ctile .cap{margin-left:auto;flex:none;white-space:nowrap;font-size:9.5px;font-weight:700;letter-spacing:.06em}
+.login-bg{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;padding:20px}
+.login{width:min(380px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 50px rgba(0,0,0,.35);padding:28px 28px 24px}
+.login .brand{display:flex;align-items:center;gap:12px;margin-bottom:18px}.login .brand img{width:38px;height:38px}.login .brand b{display:block;font-size:22px;letter-spacing:.08em}.login .brand span{font-size:12px;color:var(--mute)}
+.login h3{margin:0 0 4px;font-size:16px}.login p{margin:0 0 14px;font-size:12.5px;color:var(--mute)}.login input{width:100%;box-sizing:border-box;height:38px;margin-bottom:10px}.login button.primary{width:100%;height:40px;margin-top:4px}
+.avatar{cursor:pointer;user-select:none}
 </style>
 </head>
 <body>
 <header class="top">
-  <div class="logo"><img src="/logo-mark.svg" width="30" height="30" alt="SigcOm"></div><div class="name">Sigcom Migration Workbench</div>
+  <div class="logo"><img src="/logo-mark.svg" width="30" height="30" alt="SigcOm"></div><div class="name"><b class="smw">SMW</b><span class="full">Sigcom Migration Workbench</span></div>
   <div class="grow"></div><div class="env" id="ver"></div>
   <button id="theme" title="Switch light / dark theme"></button>
   <button class="new" onclick="newAsset()">+ New…</button>
-  <div class="avatar" title="Local user">S</div>
+  <div class="avatar" id="me" title="Account" onclick="accountMenu()">?</div>
 </header>
 <div class="layout">
 <nav>
@@ -375,7 +380,8 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
   <a href="#/run" data-p="run"><i>▶️</i>Batch Run</a>
   <div class="sect">Setup</div>
   <a href="#/connections" data-p="connections"><i>🔌</i>Connections</a>
-  <div class="foot">Runs locally · 127.0.0.1</div>
+  <a href="#/users" data-p="users" id="nav-users" style="display:none"><i>👥</i>Users</a>
+  <div class="foot">SMW · sign-in required</div>
 </nav>
 <main id="main"></main>
 </div>
@@ -415,6 +421,7 @@ async function api(method, path, body) {
   const res = await fetch(path, {method, headers: {"X-Sigcom-UI": "1", "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.auth) { showLogin(); throw new Error("Sign in to continue"); }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -461,15 +468,84 @@ const conn = (name) => S.state.connections.find(c => c.name === name);
 const sources = () => S.state.connections.filter(c => c.kinds.includes("source"));
 const targets = () => S.state.connections.filter(c => c.kinds.includes("target"));
 const typeLabel = (t) => (S.state.catalog.find(c => c.type === t) || {label: t}).label;
-async function refresh() { S.state = await api("GET", "/api/state"); $("#ver").textContent = `v${S.state.version}`; }
+async function refresh() { S.state = await api("GET", "/api/state"); $("#ver").textContent = `v${S.state.version}`; paintUser(); }
+
+/* ---------- sign-in, account menu, users ---------- */
+let loginOpen = false;
+async function showLogin() {
+  if (loginOpen) return; loginOpen = true;
+  let st = {}; try { st = await (await fetch("/api/auth/status")).json(); } catch {}
+  const setup = !!st.setup_needed;
+  const user = h("input", {placeholder: "Username", autocomplete: "username"}), pass = h("input", {type: "password", placeholder: "Password", autocomplete: setup ? "new-password" : "current-password"});
+  const pass2 = setup ? h("input", {type: "password", placeholder: "Repeat password", autocomplete: "new-password"}) : null;
+  const msg = h("div", {class: "note err", style: "display:none;margin:0 0 10px"}), btn = h("button", {class: "primary", type: "submit"}, setup ? "Create administrator" : "Sign in");
+  const ov = h("div", {class: "login-bg"}, h("form", {class: "login", onsubmit: async (e) => {
+    e.preventDefault(); msg.style.display = "none";
+    if (setup && pass.value !== pass2.value) { msg.textContent = "The passwords do not match"; msg.style.display = ""; return; }
+    btn.disabled = true;
+    try {
+      await api("POST", setup ? "/api/auth/setup" : "/api/auth/login", {username: user.value.trim(), password: pass.value});
+      ov.remove(); loginOpen = false; route();
+    } catch (err) { msg.textContent = err.message; msg.style.display = ""; pass.value = ""; if (pass2) pass2.value = ""; pass.focus(); }
+    btn.disabled = false;
+  }},
+    h("div", {class: "brand"}, h("img", {src: "/logo-mark.svg", alt: ""}), h("div", {}, h("b", {}, "SMW"), h("span", {}, "Sigcom Migration Workbench"))),
+    h("h3", {}, setup ? "Create the first administrator" : "Sign in"),
+    h("p", {}, setup ? "No accounts exist yet. This account can add other users." : "Use your SMW account."),
+    msg, user, pass, pass2, btn));
+  document.body.append(ov); user.focus();
+}
+function paintUser() {
+  const u = S.state && S.state.user; if (!u) return;
+  const me = $("#me"); me.textContent = u.username[0].toUpperCase(); me.title = `${u.username} (${u.role}) - click for account`;
+  $("#nav-users").style.display = u.role === "admin" ? "" : "none";
+}
+function accountMenu() {
+  const u = S.state && S.state.user; if (!u) return;
+  modal("Account", h("div", {}, h("p", {}, "Signed in as ", h("b", {}, u.username), ` · ${u.role === "admin" ? "Administrator" : "User"}`)),
+    [{label: "Change password", onclick: () => { setTimeout(changePassword, 0); }},
+     {label: "Sign out", primary: true, onclick: async () => { try { await api("POST", "/api/auth/logout"); } catch {} S.state = null; $("#main").replaceChildren(); showLogin(); }},
+     {label: "Close"}]);
+}
+function changePassword() {
+  const cur = h("input", {type: "password", placeholder: "Current password", autocomplete: "current-password"}), n1 = h("input", {type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password"}), n2 = h("input", {type: "password", placeholder: "Repeat new password", autocomplete: "new-password"});
+  modal("Change password", h("div", {class: "stack"}, cur, n1, n2), [{label: "Cancel"}, {label: "Change", primary: true, onclick: async () => {
+    if (n1.value !== n2.value) { toast("The new passwords do not match"); return true; }
+    try { await api("POST", "/api/auth/password", {current: cur.value, new: n1.value}); toast("Password changed"); } catch (e) { toast(e.message); return true; } }}]);
+}
+async function viewUsers(_, main) {
+  const u = S.state.user;
+  if (!u || u.role !== "admin") return main.append(errBox("Only an administrator can manage users."));
+  const draw = async () => {
+    const r = await api("GET", "/api/users");
+    box.replaceChildren(h("div", {class: "scroll"}, h("table", {}, h("thead", {}, h("tr", {}, ["User", "Role", "Created", "Last sign-in", ""].map(t => h("th", {}, t)))),
+      h("tbody", {}, r.users.map(x => h("tr", {}, h("td", {}, h("b", {}, x.username), x.username === u.username ? h("span", {class: "badge", style: "margin-left:8px"}, "you") : null),
+        h("td", {}, h("select", {onchange: async (e) => { try { await api("PUT", `/api/users/${encodeURIComponent(x.username)}`, {role: e.target.value}); toast("Role updated"); } catch (err) { toast(err.message); } draw(); }},
+          ["admin", "user"].map(o => h("option", {value: o, selected: o === x.role}, o === "admin" ? "Administrator" : "User")))),
+        h("td", {}, (x.created || "").replace("T", " ")), h("td", {}, (x.last_login || "never").replace("T", " ")),
+        h("td", {}, h("button", {class: "sm", onclick: () => resetPw(x.username)}, "Reset password"),
+          x.username === u.username ? null : h("button", {class: "sm", style: "margin-left:6px", onclick: () => modal("Delete user", h("p", {}, `Delete ${x.username}? They can no longer sign in.`),
+            [{label: "Cancel"}, {label: "Delete", danger: true, onclick: async () => { try { await api("DELETE", `/api/users/${encodeURIComponent(x.username)}`); toast("Deleted"); } catch (e) { toast(e.message); } draw(); }}])}, "Delete"))))))));
+  };
+  const resetPw = (name) => { const pw = h("input", {type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password"});
+    modal(`Reset password for ${name}`, h("div", {}, pw), [{label: "Cancel"}, {label: "Reset", primary: true, onclick: async () => { try { await api("PUT", `/api/users/${encodeURIComponent(name)}`, {password: pw.value}); toast("Password reset"); } catch (e) { toast(e.message); return true; } }}]); };
+  const add = () => { const nm = h("input", {placeholder: "Username", autocomplete: "off"}), pw = h("input", {type: "password", placeholder: "Password (8+ characters)", autocomplete: "new-password"}),
+      role = h("select", {}, h("option", {value: "user"}, "User"), h("option", {value: "admin"}, "Administrator"));
+    modal("Add user", h("div", {class: "stack"}, nm, pw, role), [{label: "Cancel"}, {label: "Add", primary: true, onclick: async () => {
+      try { await api("POST", "/api/users", {username: nm.value.trim(), password: pw.value, role: role.value}); toast("User added"); } catch (e) { toast(e.message); return true; } draw(); }}]); };
+  const box = h("div");
+  main.append(h("div", {class: "row"}, h("h2", {class: "grow"}, "Users"), h("button", {class: "primary", onclick: add}, "+ Add user")),
+    h("p", {class: "sub"}, "Administrators manage users and connections. Users run Extract, Transform and Load and view Results. Everything is recorded in Results → Activity."), box);
+  await draw();
+}
 
 /* ---------- routing ---------- */
 const routes = [
   [/^\/?$/, viewHome], [/^\/connections$/, viewConnections], [/^\/mappings$/, viewMappings],
   [/^\/mapping\/new$/, () => viewMappingEditor(null)], [/^\/mapping\/(.+)$/, (m) => viewMappingEditor(decodeURIComponent(m[1]))],
-  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
+  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/users$/, viewUsers], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
 ];
-const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates"};
+const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates", users: "Users"};
 function crumb(path) {
   const parts = path.split("/").filter(Boolean), base = parts[0] || "", items = [h("a", {href: "#/"}, "Pipeline")];
   if (base) items.push(h("span", {class: "sep"}, "›"), h("a", {href: base === "mapping" ? "#/mappings" : "#/" + base}, CRUMBS[base] || base));
@@ -2383,7 +2459,7 @@ function reportCard() {
   const dbs = S.state.connections.filter(c => c.type === "sql");
   const saved = sessionStorage.getItem("sigcom-db-conn");
   const conn = h("select", {}, dbs.map(c => h("option", {value: c.name, selected: c.name === saved}, c.name)));
-  const type = h("select", {}, h("option", {value: "extract"}, "Extract"), h("option", {value: "load"}, "Load"));
+  const type = h("select", {}, h("option", {value: "extract"}, "Extract"), h("option", {value: "load"}, "Load"), h("option", {value: "activity"}, "Activity"));
   const rng = dateRange(() => generate());
   const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Has failures"));
   const mode = h("select", {}, h("option", {value: ""}, "Live + dry runs"), h("option", {value: "live"}, "Live only"), h("option", {value: "dry run"}, "Dry runs only"));
@@ -2392,8 +2468,8 @@ function reportCard() {
   const text = h("input", {placeholder: "Table name or search…", list: "rpt-tables", autocomplete: "off"});
   const out = h("div", {style: "margin-top:14px"}); let shown = false, total = 0, rows = [], summaryChosen = false;
   const field = (label, el, extra = "") => h("div", {class: "rpt-f", style: extra}, h("label", {}, label), el);
-  const statusBox = field("Status", status), modeBox = field("Run type", mode);
-  const sync = () => { const load = type.value === "load"; modeBox.style.display = load ? "" : "none";
+  const statusBox = field("Status", status), modeBox = field("Run type", mode), connBox = field("Database", conn);
+  const sync = () => { const load = type.value === "load"; modeBox.style.display = load ? "" : "none"; connBox.style.display = type.value === "activity" ? "none" : "";
     statusBox.style.display = load || tableSel.value ? "" : "none"; if (!load) mode.value = ""; if (!load && !tableSel.value) status.value = "";
     status.options[1].text = load ? "Succeeded" : "Success"; status.options[2].text = load ? "Has failures" : "Failed"; };
   type.onchange = () => { summaryChosen = false; tableSel.value = ""; text.value = ""; status.value = ""; sync(); generate(); };
@@ -2403,7 +2479,7 @@ function reportCard() {
   const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   const qs = (extra = {}) => { const u = new URLSearchParams({connection: conn.value, type: type.value, from: rng.from, to: rng.to, status: status.value, mode: mode.value, text: tableSel.value ? "" : text.value, table: type.value === "extract" ? tableSel.value : "", ...extra}); return u; };
   async function generate() {
-    if (!conn.value) return out.replaceChildren(h("div", {class: "note warn"}, "Add a database connection first - reports are read from your staging database."));
+    if (type.value !== "activity" && !conn.value) return out.replaceChildren(h("div", {class: "note warn"}, "Add a database connection first - reports are read from your staging database."));
     out.replaceChildren(h("span", {class: "hint"}, "Loading…"));
     let data;
     try { data = await api("GET", "/api/report?" + qs({limit: 500})); } catch (e) { return out.replaceChildren(h("div", {class: "note err"}, e.message)); }
@@ -2416,7 +2492,7 @@ function reportCard() {
   }
   function draw(columns) {
     paintFile();
-    if (!rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "extract" ? "No extracted tables match these filters." : "No load results match. Loads only appear here when “Also write results to database” was on for the run."));
+    if (!rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "activity" ? "No activity matches these filters." : type.value === "extract" ? "No extracted tables match these filters." : "No load results match. Loads only appear here when “Also write results to database” was on for the run."));
     out.replaceChildren(h("div", {class: "scroll", style: "max-height:42vh"}, h("table", {}, h("thead", {}, h("tr", {}, columns.map(c => h("th", {}, c.replace(/_/g, " ").trim())))),
       h("tbody", {}, rows.map(r => h("tr", {},
         columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : "", title: typeof r[c] === "string" && r[c].length > 30 ? r[c] : null}, c === "status" || c === "_extract_status" ? h("span", {class: "badge " + (r[c] === "ok" || r[c] === "success" ? "ok" : "warn")}, r[c]) : (r[c] ?? "")))))))),
@@ -2424,14 +2500,14 @@ function reportCard() {
   }
   let timer; const auto = (el, ev = "change") => el.addEventListener(ev, () => { clearTimeout(timer); timer = setTimeout(generate, ev === "input" ? 300 : 0); });
   [conn, status, mode].forEach(el => auto(el)); auto(text, "input");
-  const fileBase = () => [type.value + "-report", type.value === "extract" ? tableSel.value : "", conn.value, rng.from && rng.to ? (rng.from === rng.to ? rng.from : `${rng.from}_to_${rng.to}`) : rng.from ? "from_" + rng.from : rng.to ? "until_" + rng.to : iso(new Date())].filter(Boolean).join("_").replace(/[^A-Za-z0-9._-]+/g, "_");
+  const fileBase = () => [type.value + "-report", type.value === "extract" ? tableSel.value : "", type.value === "activity" ? "" : conn.value, rng.from && rng.to ? (rng.from === rng.to ? rng.from : `${rng.from}_to_${rng.to}`) : rng.from ? "from_" + rng.from : rng.to ? "until_" + rng.to : iso(new Date())].filter(Boolean).join("_").replace(/[^A-Za-z0-9._-]+/g, "_");
   const fileNote = h("span", {class: "hint", style: "margin:0;font-size:12px"});
   const paintFile = () => { fileNote.textContent = `File: ${fileBase()}.xlsx / .csv · ${total} row(s)`; };
   const dl = (label, fmt) => h("button", {type: "button", title: "Downloads " + fileBase() + "." + fmt, onclick: () => { location.href = "/api/report/download?" + qs({format: fmt, filename: fileBase()}); }}, label);
   const card = h("div", {class: "card rpt", style: "margin-bottom:14px"},
     h("style", {}, `.rpt-g{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}.rpt-f{display:flex;flex-direction:column;gap:4px}.rpt-f label{margin:0;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mute)}.rpt-f input,.rpt-f select{box-sizing:border-box;height:34px;padding:0 10px;font-size:13px;width:auto;min-width:0}.rpt-f select{min-width:96px}.rpt-f input[type=date]{width:148px;color-scheme:dark;font-family:inherit;cursor:pointer}.rpt-f input[type=date]::-webkit-calendar-picker-indicator{cursor:pointer;opacity:.75}.rpt-f input[type=text],.rpt-f input:not([type]){width:250px}.rpt .scroll{color-scheme:dark}.rpt td,.rpt th{white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis}.rpt td{padding-top:7px;padding-bottom:7px}.dr{position:relative}.dr-btn{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;min-width:190px;font-size:13px;font-weight:500}.dr-btn .dr-car{margin-left:auto;opacity:.6}.dr-pop{position:absolute;z-index:30;top:40px;left:0;display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden}.dr-pre{display:flex;flex-direction:column;padding:8px;border-right:1px solid var(--line);min-width:120px}.dr-pre button{background:none;border:0;text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;box-shadow:none}.dr-pre button:hover{background:var(--accent);color:#fff}.dr-cal{padding:12px 14px;width:244px}.dr-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.dr-hd button{width:28px;height:28px;padding:0;border-radius:8px}.dr-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}.dr-w{text-align:center;font-size:11px;color:var(--mute);padding:4px 0}.dr-d{height:30px;padding:0;border:0;background:none;border-radius:8px;font-size:12.5px;box-shadow:none;text-align:center}button.dr-d:hover{background:var(--line)}.dr-d.today{outline:1px solid var(--accent)}.dr-d.mid{background:rgba(77,163,255,.22);border-radius:0}.dr-d.end{background:var(--accent);color:#fff}.dr-hint{margin-top:8px;font-size:11.5px;color:var(--mute);text-align:center}.rpt-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}.rpt-bar .grow{flex:1}`),
     h("h3", {style: "margin:0 0 12px"}, "Reports"),
-    h("div", {class: "rpt-g"}, field("Database", conn), field("Report", type), field("Search / table", h("div", {}, text, tableList)), field("Date range", rng.el), statusBox, modeBox),
+    h("div", {class: "rpt-g"}, connBox, field("Report", type), field("Search / table", h("div", {}, text, tableList)), field("Date range", rng.el), statusBox, modeBox),
     h("div", {class: "rpt-bar"}, h("span", {class: "grow"}), fileNote,
       dl("⬇ Excel (.xlsx)", "xlsx"), dl("⬇ CSV", "csv")), out);
   generate();

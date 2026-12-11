@@ -33,6 +33,8 @@ from ..errors import ConfigError, ConnectorError
 from ..hub import ConnectionHub, load_plugins
 from ..mapping_builder import draft_mapping, parse_yaml, render_yaml
 from ..transforms import REGISTRY
+from . import auth as authmod
+from .auth import Auth, AuthError
 from .jobs import JobManager
 from .tools import ToolError, ToolsMixin
 
@@ -97,6 +99,57 @@ class App(ToolsMixin):
         self.settings_path = str(settings_path)
         self.jobs = JobManager(self.settings_path)
         self._write_lock = threading.Lock()
+        base = Path(self.settings_path).resolve().parent
+        try:
+            out_dir = Path(load_settings(self.settings_path).run.output_dir)
+        except Exception:
+            out_dir = Path("output")
+        self.auth = Auth(base / "users.json", out_dir / "audit_log.jsonl")
+        self.jobs.audit = self.auth.audit
+
+    def audit(self, action: str, detail: str = "") -> None:
+        self.auth.audit(authmod.current_name(), action, detail)
+
+    # -- users (admin) and own account
+    def users_list(self) -> dict:
+        self.require_admin()
+        return {"users": self.auth.list_users()}
+
+    def users_create(self, body: dict) -> dict:
+        self.require_admin()
+        u = self.auth.create_user(str(body.get("username") or ""), str(body.get("password") or ""), str(body.get("role") or "user"))
+        self.audit("user_created", f"{u['username']} ({u['role']})")
+        return u
+
+    def users_update(self, name: str, body: dict) -> dict:
+        self.require_admin()
+        u = self.auth.update_user(name, role=body.get("role") or None, password=body.get("password") or None)
+        self.audit("user_updated", f"{name}: " + ", ".join(k for k in ("role", "password") if body.get(k)))
+        return u
+
+    def users_delete(self, name: str) -> dict:
+        self.require_admin()
+        self.auth.delete_user(name, authmod.current_name())
+        self.audit("user_deleted", name)
+        return {"deleted": name}
+
+    def save_connection_audited(self, name: str, body: dict) -> dict:
+        self.require_admin()
+        out = self.save_connection(name, body)
+        self.audit("connection_saved", f"{name} ({body.get('type')})")
+        return out
+
+    def delete_connection_audited(self, name: str) -> dict:
+        self.require_admin()
+        out = self.delete_connection(name)
+        self.audit("connection_deleted", name)
+        return out
+
+    @staticmethod
+    def require_admin() -> None:
+        u = authmod.current_user()
+        if not u or u["role"] != "admin":
+            raise ApiError("Only an administrator can do this", 403)
 
     # -- helpers
     def settings(self):
@@ -159,6 +212,7 @@ class App(ToolsMixin):
             "mappings": [self.mapping_summary(n, i) for n, i in files.items()],
             "transforms": sorted(REGISTRY),
             "output_dir": str(settings.run.output_dir),
+            "user": authmod.current_user(),
         }
 
     # -- connections
@@ -385,7 +439,8 @@ class App(ToolsMixin):
         if action == "run" and not params["dry_run"] and not params["confirm"]:
             raise ApiError("a live load must be confirmed", 400)
         try:
-            return self.jobs.start(action, params).snapshot()
+            job = self.jobs.start(action, params, authmod.current_name())
+            return job.snapshot()
         except ConfigError as exc:
             raise ApiError(str(exc), 409) from None
 
@@ -417,8 +472,22 @@ class App(ToolsMixin):
         kind, status, text, table = one("type") or "load", one("status"), one("text").lower(), one("table")
         date_from, date_to, mode = one("from"), one("to"), one("mode")      # dates are YYYY-MM-DD, inclusive
         limit = int(one("limit") or 0)
+        if kind == "activity":                 # who did what, from the audit trail
+            rows = self.auth.activity()
+            if one("user"):
+                rows = [r for r in rows if r["user"] == one("user")]
+            if date_from:
+                rows = [r for r in rows if r["when"][:10] >= date_from]
+            if date_to:
+                rows = [r for r in rows if r["when"][:10] <= date_to]
+            if text:
+                rows = [r for r in rows if text in " ".join(r.values()).lower()]
+            rows.sort(key=lambda r: r["when"], reverse=True)
+            total = len(rows)
+            return {"type": kind, "table": "", "tables": [], "columns": ["when", "user", "action", "detail"],
+                    "rows": rows[:limit] if limit else rows, "total": total}
         if kind not in ("extract", "load"):
-            raise ApiError("type must be 'extract' or 'load'")
+            raise ApiError("type must be 'extract', 'load' or 'activity'")
         conn = self._connector(one("connection"))
         tables: list[str] = []
         try:
@@ -493,8 +562,12 @@ def build_routes(app: App) -> list[Route]:
 
     return [
         R("GET", r"/api/state", lambda m, q, b: app.state()),
-        R("PUT", r"/api/connections/([^/]+)", lambda m, q, b: app.save_connection(m[0], b)),
-        R("DELETE", r"/api/connections/([^/]+)", lambda m, q, b: app.delete_connection(m[0])),
+        R("PUT", r"/api/connections/([^/]+)", lambda m, q, b: app.save_connection_audited(m[0], b)),
+        R("DELETE", r"/api/connections/([^/]+)", lambda m, q, b: app.delete_connection_audited(m[0])),
+        R("GET", r"/api/users", lambda m, q, b: app.users_list()),
+        R("POST", r"/api/users", lambda m, q, b: app.users_create(b)),
+        R("PUT", r"/api/users/([^/]+)", lambda m, q, b: app.users_update(m[0], b)),
+        R("DELETE", r"/api/users/([^/]+)", lambda m, q, b: app.users_delete(m[0])),
         R("POST", r"/api/connections/([^/]+)/test", lambda m, q, b: app.test_connection(m[0])),
         R("GET", r"/api/connections/([^/]+)/objects", lambda m, q, b: app.list_objects(m[0])),
         R("GET", r"/api/connections/([^/]+)/fields", lambda m, q, b: app.list_fields(m[0], (q.get("object") or [""])[0])),
@@ -503,7 +576,7 @@ def build_routes(app: App) -> list[Route]:
         R("PUT", r"/api/mappings/([^/]+)", lambda m, q, b: app.save_mapping(m[0], b)),
         R("DELETE", r"/api/mappings/([^/]+)", lambda m, q, b: app.delete_mapping(m[0])),
         R("GET", r"/api/connections/([^/]+)/field-details", lambda m, q, b: app.field_details(m[0], (q.get("object") or [""])[0])),
-        R("GET", r"/api/connections/([^/]+)/secret/([^/]+)", lambda m, q, b: app.reveal_secret(m[0], m[1])),
+        R("GET", r"/api/connections/([^/]+)/secret/([^/]+)", lambda m, q, b: (app.require_admin(), app.reveal_secret(m[0], m[1]))[1]),
         R("POST", r"/api/fieldmap", lambda m, q, b: app.field_map(b)),
         R("POST", r"/api/lov", lambda m, q, b: app.lov(b)),
         R("POST", r"/api/transform/preview", lambda m, q, b: app.preview_transform(b)),
@@ -574,7 +647,16 @@ def make_handler(app: App, port: int):
             path, query = unquote(url.path), parse_qs(url.query)
             if method != "GET" and self.headers.get("X-Sigcom-UI") != "1":
                 return self._json(HTTPStatus.FORBIDDEN, {"error": "missing X-Sigcom-UI header"})
+            token = Auth.token_from(self.headers.get("Cookie") or "")
+            user = app.auth.user_for(token)
+            authmod.set_current(user)
+            public = method == "GET" and (path in ("/", "/index.html", "/logo.svg", "/logo-mark.svg", "/logo.png", "/api/auth/status")
+                                          or path.startswith("/brands/"))
             try:
+                if path.startswith("/api/auth/"):
+                    return self._auth_route(method, path, token, user)
+                if not public and user is None:
+                    return self._json(401, {"error": "Sign in to continue", "auth": True})
                 if method == "GET" and path in ("/", "/index.html"):
                     return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
                 if method == "GET" and (m := re.match(r"^/brands/([a-z0-9_-]+\.(?:svg|png))$", path)):
@@ -605,7 +687,7 @@ def make_handler(app: App, port: int):
                     if verb == method and match:
                         return self._json(200, fn(match.groups(), query, body))
                 raise ApiError("not found", 404)
-            except ApiError as exc:
+            except (ApiError, AuthError) as exc:
                 self._json(exc.status, {"error": str(exc)})
             except ToolError as exc:
                 self._json(exc.status, {"error": str(exc)})
@@ -616,6 +698,52 @@ def make_handler(app: App, port: int):
             except Exception as exc:  # last resort - keep the server alive and tell the UI
                 log.exception("unhandled error on %s %s", method, path)
                 self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+        def _auth_route(self, method: str, path: str, token: Optional[str], user: Optional[dict]) -> None:
+            body: dict = {}
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if 0 < length <= 10_000 else {}
+            cookie = lambda v, age: {"Set-Cookie": f"{authmod.COOKIE}={v}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"}
+            ok = lambda payload, extra=None: self._send(200, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8", extra)
+            try:
+                if method == "GET" and path == "/api/auth/status":
+                    return ok({"setup_needed": app.auth.needs_setup(), "user": user})
+                if method == "POST" and path == "/api/auth/setup":
+                    if not app.auth.needs_setup():
+                        raise ApiError("Setup is already done - sign in instead", 409)
+                    u = app.auth.create_user(str(body.get("username") or ""), str(body.get("password") or ""), "admin")
+                    tok, _ = app.auth.login(u["username"], str(body.get("password") or ""), self.client_address[0])
+                    app.auth.audit(u["username"], "setup", "first administrator created")
+                    return ok({"user": {"username": u["username"], "role": u["role"]}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
+                if method == "POST" and path == "/api/auth/login":
+                    name = str(body.get("username") or "")
+                    try:
+                        tok, u = app.auth.login(name, str(body.get("password") or ""), self.client_address[0])
+                    except AuthError as exc:
+                        app.auth.audit(name, "login_failed", str(exc))
+                        raise
+                    app.auth.audit(u["username"], "login", "")
+                    return ok({"user": {"username": u["username"], "role": u["role"]}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
+                if method == "POST" and path == "/api/auth/logout":
+                    app.auth.logout(token)
+                    if user:
+                        app.auth.audit(user["username"], "logout", "")
+                    return ok({"ok": True}, cookie("", 0))
+                if method == "POST" and path == "/api/auth/password":
+                    if not user:
+                        raise ApiError("Sign in to continue", 401)
+                    app.auth.change_own_password(user["username"], str(body.get("current") or ""), str(body.get("new") or ""))
+                    app.auth.audit(user["username"], "password_changed", "")
+                    tok, _ = app.auth.login(user["username"], str(body.get("new") or ""), self.client_address[0])
+                    return ok({"ok": True}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
+                raise ApiError("not found", 404)
+            except AuthError as exc:
+                self._json(exc.status, {"error": str(exc)})
+            except ApiError as exc:
+                self._json(exc.status, {"error": str(exc)})
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
 
         def _serve_report(self, query: dict) -> None:
             from ..xlsx import write_xlsx
@@ -691,7 +819,7 @@ def serve(settings_path: str, host: str = "127.0.0.1", port: int = 8765, open_br
     url = f"http://{'localhost' if host in ('127.0.0.1', '::1') else host}:{port}/"
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: listening on {host} - anyone who can reach this port can run migrations. "
-              f"The UI has no login; prefer 127.0.0.1 or an SSH tunnel.")
+              f"Users must sign in, but traffic is not encrypted: put it behind HTTPS or use an SSH tunnel.")
     print(f"{TOOL_NAME} UI running at {url}  (Ctrl+C to stop)")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
