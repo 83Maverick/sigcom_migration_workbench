@@ -416,3 +416,51 @@ def transform_to_table(settings, hub, obj, conn, table: str, *, limit: Optional[
     log.info("Done: %d ready, %d rejected, %d duplicate(s), %d filtered in %.1fs -> %s",
              counts["ready"], counts["rejected"], counts["duplicates"], counts["filtered_out"], seconds, table)
     return {"table": table, "rejects_table": rejects, "columns": cols[:-1], "seconds": seconds, **counts}
+
+
+# --------------------------------------------------------------------------- reports (read from the staging tables)
+
+def report_rows(conn, kind: str) -> tuple[list[str], list[dict]]:
+    """Extract report: every table an extract created.  Load report: one row per run found in the
+    ``*_load_ready`` / ``*_load_success`` / ``*_load_errors`` result tables."""
+    sql = _sql_connector(conn)
+    sa = _sa()
+    insp = sa.inspect(sql.engine)
+    quote = sql.engine.dialect.identifier_preparer.quote
+    tables = insp.get_table_names(schema=sql.schema)
+
+    def q(t: str) -> str:
+        return f"{quote(sql.schema) + '.' if sql.schema else ''}{quote(t)}"
+
+    def fetch(stmt: str) -> list:
+        with sql.engine.connect() as db:
+            return [tuple(r) for r in db.exec_driver_sql(stmt).fetchall()]
+
+    if kind == "extract":
+        out = []
+        for t in sorted(tables):
+            cols = [c["name"] for c in insp.get_columns(t, schema=sql.schema)]
+            if EXTRACT_MARK not in cols:
+                continue
+            n, first, last = fetch(f'SELECT COUNT(*), MIN({quote(EXTRACT_MARK)}), MAX({quote(EXTRACT_MARK)}) FROM {q(t)}')[0]
+            out.append({"extracted_at": (last or "")[:19].replace("T", " "), "table": t, "rows": n, "columns": len(cols) - 1})
+        return ["extracted_at", "table", "rows", "columns"], out
+
+    runs: dict[tuple[str, str], dict] = {}
+    for suffix, field in (("_load_ready", "sent"), ("_load_success", "loaded"), ("_load_errors", "failed")):
+        for t in tables:
+            if not t.endswith(suffix):
+                continue
+            if "_run_id" not in {c["name"] for c in insp.get_columns(t, schema=sql.schema)}:
+                continue
+            base = t[: -len(suffix)]
+            for run_id, n in fetch(f'SELECT {quote("_run_id")}, COUNT(*) FROM {q(t)} GROUP BY {quote("_run_id")}'):
+                row = runs.setdefault((base, str(run_id)), {"sent": 0, "loaded": 0, "failed": 0})
+                row[field] = n
+    out = []
+    for (base, run_id), v in runs.items():
+        m = re.match(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", run_id)
+        out.append({"run_at": f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}" if m else "", "run_id": run_id,
+                    "type": "dry run" if run_id.endswith("_dryrun") else "live", "object": base, **v,
+                    "status": "failed" if v["failed"] else "ok"})
+    return ["run_at", "run_id", "type", "object", "sent", "loaded", "failed", "status"], out

@@ -2341,31 +2341,44 @@ async function viewResults(_, main) {
       h("td", {}, h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(run.id)}, "Open"),
         h("a", {class: "btn sm", style: "margin-left:6px", href: `/api/runs/${encodeURIComponent(run.id)}/zip`}, "ZIP"))))))));
 }
-/* Report tool: extract or load activity, filtered, shown on screen and downloadable as CSV */
+/* Report tool: extract or load report read from the database tables, filtered, viewable and downloadable as Excel or CSV */
 function reportCard() {
-  const type = h("select", {}, h("option", {value: "load"}, "Load report"), h("option", {value: "extract"}, "Extract report"));
+  const dbs = S.state.connections.filter(c => c.type === "sql");
+  const saved = sessionStorage.getItem("sigcom-db-conn");
+  const conn = h("select", {}, dbs.map(c => h("option", {value: c.name, selected: c.name === saved}, c.name)));
+  const type = h("select", {}, h("option", {value: "extract"}, "Extract report (tables pulled from the source)"), h("option", {value: "load"}, "Load report (results of loads)"));
   const from = h("input", {type: "date"}), to = h("input", {type: "date"});
-  const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Failed / has problems"));
+  const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Has failures"));
   const mode = h("select", {}, h("option", {value: ""}, "Live + dry runs"), h("option", {value: "live"}, "Live only"), h("option", {value: "dry run"}, "Dry runs only"));
-  const text = h("input", {placeholder: "Object, table or source contains…"});
-  const out = h("div", {style: "margin-top:10px"}); let data = null;
-  const field = (label, el) => h("div", {style: "display:flex;flex-direction:column;gap:3px"}, h("label", {style: "margin:0;font-size:12px"}, label), el);
-  const modeBox = field("Run type", mode);
-  type.onchange = () => { modeBox.style.display = type.value === "load" ? "" : "none"; data = null; out.replaceChildren(); };
+  const text = h("input", {placeholder: "Table or object name…"});
+  const out = h("div", {style: "margin-top:14px"}); let shown = false;
+  const field = (label, el, extra = "") => h("div", {class: "rpt-f", style: extra}, h("label", {}, label), el);
+  const statusBox = field("Status", status), modeBox = field("Run type", mode);
+  const sync = () => { const load = type.value === "load"; statusBox.style.display = modeBox.style.display = load ? "" : "none"; if (!load) { status.value = ""; mode.value = ""; } };
+  type.onchange = () => { sync(); shown = false; out.replaceChildren(); };
+  sync();
+  const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const quick = (label, days) => h("button", {class: "chip", type: "button", onclick: () => {
+    if (days == null) { from.value = to.value = ""; } else { const d = new Date(); to.value = iso(d); d.setDate(d.getDate() - days); from.value = iso(d); } if (shown) generate(); }}, label);
+  const qs = (extra = {}) => new URLSearchParams({connection: conn.value, type: type.value, from: from.value, to: to.value, status: status.value, mode: mode.value, text: text.value, ...extra});
   async function generate() {
+    if (!conn.value) return out.replaceChildren(h("div", {class: "note warn"}, "Add a database connection first - reports are read from your staging database."));
     out.replaceChildren(h("span", {class: "hint"}, "Loading…"));
-    const qs = new URLSearchParams({type: type.value, from: from.value, to: to.value, status: status.value, mode: type.value === "load" ? mode.value : "", text: text.value});
-    try { data = await api("GET", "/api/report?" + qs); } catch (e) { return out.replaceChildren(h("div", {class: "note err"}, e.message)); }
-    if (!data.rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "extract" ? "No extracts match. Extracts are recorded from now on, so earlier ones will not appear." : "No load runs match these filters."));
-    out.replaceChildren(h("div", {class: "scroll", style: "max-height:40vh"}, h("table", {}, h("thead", {}, h("tr", {}, data.columns.map(c => h("th", {}, c)))),
-      h("tbody", {}, data.rows.map(r => h("tr", {}, data.columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : ""}, r[c] ?? ""))))))),
+    let data;
+    try { data = await api("GET", "/api/report?" + qs()); } catch (e) { return out.replaceChildren(h("div", {class: "note err"}, e.message)); }
+    shown = true;
+    if (!data.rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "extract" ? "No extracted tables match these filters." : "No load results match. Loads only appear here when “Also write results to database” was on for the run."));
+    out.replaceChildren(h("div", {class: "scroll", style: "max-height:42vh"}, h("table", {}, h("thead", {}, h("tr", {}, data.columns.map(c => h("th", {}, c.replace(/_/g, " "))))),
+      h("tbody", {}, data.rows.map(r => h("tr", {}, data.columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : ""}, c === "status" ? h("span", {class: "badge " + (r[c] === "ok" ? "ok" : "warn")}, r[c]) : (r[c] ?? "")))))))),
       h("p", {class: "hint"}, `${data.rows.length} row(s)`));
   }
-  const dl = h("button", {onclick: async () => { if (!data) await generate(); if (data && data.rows.length) csvDownload({columns: data.columns, rows: data.rows.map(r => data.columns.map(c => r[c]))}, `${type.value}-report.csv`); }}, "Download CSV");
-  return h("div", {class: "card", style: "margin-bottom:14px"}, h("h3", {style: "margin-top:0"}, "Report"),
-    h("p", {class: "hint", style: "margin-top:0"}, "Pick a report type and filters, then view it here or download it as a CSV."),
-    h("div", {class: "row", style: "align-items:flex-end;flex-wrap:wrap;gap:10px"}, field("Report", type), field("From", from), field("To", to), field("Status", status), modeBox, field("Search", text),
-      h("button", {class: "primary", onclick: generate}, "Generate"), dl), out);
+  const dl = (label, fmt) => h("button", {type: "button", onclick: () => { location.href = "/api/report/download?" + qs({format: fmt}); }}, label);
+  return h("div", {class: "card rpt", style: "margin-bottom:14px"},
+    h("style", {}, `.rpt-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px 14px;align-items:end}.rpt-f{display:flex;flex-direction:column;gap:5px}.rpt-f label{margin:0;font-size:12px;font-weight:600;color:var(--mute)}.rpt-f input,.rpt-f select{width:100%;box-sizing:border-box;height:38px}.rpt-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}.rpt-bar .grow{flex:1}`),
+    h("h3", {style: "margin:0 0 2px"}, "Reports"), h("p", {class: "hint", style: "margin:0 0 14px"}, "Built from the tables in your database. Pick a report, narrow it down, then view it or download it."),
+    h("div", {class: "rpt-g"}, field("Database", conn), field("Report", type, "grid-column:span 2"), field("From date", from), field("To date", to), statusBox, modeBox, field("Search", text)),
+    h("div", {class: "rpt-bar"}, h("span", {class: "hint", style: "margin:0"}, "Quick range:"), quick("Today", 0), quick("Last 7 days", 7), quick("Last 30 days", 30), quick("All time", null), h("span", {class: "grow"}),
+      h("button", {class: "primary", type: "button", onclick: generate}, "Generate"), dl("⬇ Excel (.xlsx)", "xlsx"), dl("⬇ CSV", "csv")), out);
 }
 async function viewRunDetail(id, main) {
   const r = await api("GET", `/api/runs/${encodeURIComponent(id)}`);
