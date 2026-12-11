@@ -108,7 +108,27 @@ class SqlConnector(SourceConnector, TargetConnector):
 
     @property
     def schema(self) -> Optional[str]:
-        return self.get("schema")
+        name = self.get("schema")
+        if not name:
+            return None
+        name = str(name).strip()
+        if not name:
+            return None
+        cached = getattr(self, "_schema_resolved", None)
+        if cached is not None and cached[0] == name:
+            return cached[1]
+        resolved = name
+        try:
+            sa = _sa()
+            names = sa.inspect(self.engine).get_schema_names()
+            if name not in names:
+                match = [n for n in names if n.lower() == name.lower()]
+                if len(match) == 1:
+                    resolved = match[0]
+        except Exception:
+            pass
+        self._schema_resolved = (name, resolved)
+        return resolved
 
     def test(self) -> str:
         sa = _sa()
