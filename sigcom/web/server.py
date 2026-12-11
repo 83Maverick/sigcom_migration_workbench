@@ -403,24 +403,33 @@ class App(ToolsMixin):
 
     def report(self, q: dict) -> dict:
         """Extract or load report read from the staging tables, filtered by date range, status and text."""
-        from ..staging import report_rows
+        from ..staging import extract_tables, report_rows, table_rows
 
         def one(key: str) -> str:
             return ((q.get(key) or [""])[0] or "").strip()
-        kind, status, text = one("type") or "load", one("status"), one("text").lower()
+        kind, status, text, table = one("type") or "load", one("status"), one("text").lower(), one("table")
         date_from, date_to, mode = one("from"), one("to"), one("mode")      # dates are YYYY-MM-DD, inclusive
+        limit = int(one("limit") or 0)
         if kind not in ("extract", "load"):
             raise ApiError("type must be 'extract' or 'load'")
         conn = self._connector(one("connection"))
+        tables: list[str] = []
         try:
-            columns, rows = report_rows(conn, kind)
+            if kind == "extract":
+                tables = extract_tables(conn)
+            if kind == "extract" and table:       # the actual rows of one extracted table
+                columns, rows = table_rows(conn, table)
+                when, state = "_extracted_at", "_extract_status"
+                rows = [r for r in rows if not status or (r.get(state) == "failed") == (status == "failed")]
+            else:
+                columns, rows = report_rows(conn, kind)
+                when, state = ("extracted_at" if kind == "extract" else "run_at"), "status"
+                if status in ("ok", "failed"):
+                    rows = [r for r in rows if r.get(state) == status]
         except (ConnectorError, ConfigError) as exc:
             raise ApiError(str(exc), 400) from None
         finally:
             conn.close()
-        when = "extracted_at" if kind == "extract" else "run_at"
-        if status in ("ok", "failed"):
-            rows = [r for r in rows if r.get("status") == status]
         if mode in ("live", "dry run"):
             rows = [r for r in rows if r.get("type") == mode]
         if date_from:
@@ -429,8 +438,15 @@ class App(ToolsMixin):
             rows = [r for r in rows if r[when][:10] <= date_to]
         if text:
             rows = [r for r in rows if text in " ".join(str(v) for v in r.values()).lower()]
-        rows.sort(key=lambda r: r[when], reverse=True)
-        return {"type": kind, "columns": columns, "rows": rows}
+        if not (kind == "extract" and table):
+            rows.sort(key=lambda r: r[when], reverse=True)
+        picked = {k for k in q.get("pick", []) if k}          # only these rows (the ticked checkboxes), if any
+        if picked:
+            rows = [r for r in rows if _report_key(kind, r, table) in picked]
+        total = len(rows)
+        if limit:
+            rows = rows[:limit]
+        return {"type": kind, "table": table, "tables": tables, "columns": columns, "rows": rows, "total": total}
 
     @staticmethod
     def _summary(run_dir: Path) -> Optional[dict]:
@@ -498,6 +514,12 @@ def build_routes(app: App) -> list[Route]:
         R("GET", r"/api/runs", lambda m, q, b: app.runs()),
         R("GET", r"/api/runs/([^/]+)", lambda m, q, b: app.run_detail(m[0])),
     ]
+
+
+def _report_key(kind: str, row: dict, table: str = "") -> str:
+    if kind == "extract":
+        return f"{row.get('_row_id', '')}|{row.get('_extracted_at', '')}" if table else row["table"]
+    return f"{row['run_id']}|{row['object']}"
 
 
 def _parse_text(body: dict) -> dict:
@@ -593,7 +615,7 @@ def make_handler(app: App, port: int):
             rep = app.report(query)
             fmt = ((query.get("format") or ["csv"])[0]).lower()
             cols, data = rep["columns"], [[r[c] for c in rep["columns"]] for r in rep["rows"]]
-            name = f"{rep['type']}-report"
+            name = re.sub(r"[^A-Za-z0-9._-]+", "_", ((query.get("filename") or [""])[0])).strip("._")[:100] or f"{rep['type']}-report"
             if fmt == "xlsx":
                 return self._send(200, write_xlsx(cols, data, f"{rep['type'].title()} report"),
                                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
