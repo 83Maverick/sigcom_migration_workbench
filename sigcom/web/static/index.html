@@ -329,6 +329,26 @@ button.fx{font-family:ui-monospace,Consolas,monospace;font-weight:700;color:var(
 .tl-tag.ext{background:#e8f0fb;color:#2b62b0} .tl-tag.load{background:var(--ok-bg);color:var(--ok)}
 .tmgr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;min-height:6px}
 button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.danger.sm:hover{background:#fdecea}
+
+/* ===== pipeline canvas (home) ===== */
+.canvas-wrap{border:1px solid var(--line);border-radius:18px;background:var(--panel);box-shadow:var(--shadow);overflow:hidden;margin-bottom:20px}
+.canvas{display:flex;align-items:center;padding:46px 20px;overflow-x:auto;min-height:190px;background:radial-gradient(circle,var(--line) 1px,transparent 1.2px) 0 0/20px 20px,var(--bg)}
+.cn{position:relative;display:flex;gap:9px;align-items:center;flex:none;background:var(--panel);border:1.5px solid var(--line);border-radius:14px;padding:12px 11px;color:var(--ink);text-decoration:none;box-shadow:var(--shadow);transition:.15s;cursor:pointer}
+.cn:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:var(--shadow-lg)}
+.cn.data{width:166px} .cn.data small{display:block;font-size:10px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
+.cn.data b{display:block;font-size:13.5px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .cn.data b.unset{color:var(--mute);font-weight:500}
+.cn .s{display:block;font-size:11.5px;color:var(--mute)} .cn .fico{width:34px;height:34px;border-radius:9px;background:var(--soft);display:grid;place-items:center;color:var(--mute);flex:none}
+.cn.step{flex-direction:column;gap:3px;width:100px;padding:14px 10px;text-align:center;border-radius:50px 50px 50px 50px / 22px 22px 22px 22px}
+.cn.step b{font-size:14px} .sn2{width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;font-size:14px}
+.cn.step.ok .sn2{background:var(--ok)} .cn.step.warn .sn2{background:#d98a00}
+.cn .dot{position:absolute;top:8px;right:9px;width:8px;height:8px;border-radius:50%;background:var(--line)}
+.cn.ok .dot{background:var(--ok)} .cn.warn .dot{background:#d98a00} .cn.ok{border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
+.cline{flex:1;min-width:20px;height:2px;position:relative;background:repeating-linear-gradient(90deg,var(--mute) 0 5px,transparent 5px 9px);opacity:.55}
+.cline.on{background:var(--accent);opacity:1} .cline:after{content:"";position:absolute;right:-1px;top:-4px;border:5px solid transparent;border-left:7px solid currentColor;color:var(--mute)} .cline.on:after{color:var(--accent)}
+.canvas-foot{display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--line);font-size:13px}
+.ctiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.ctile{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink);transition:.15s}
+.ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile .cap{margin-left:auto;font-size:9.5px;font-weight:700;letter-spacing:.06em}
 </style>
 </head>
 <body>
@@ -341,7 +361,7 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 </header>
 <div class="layout">
 <nav>
-  <a href="#/" data-p=""><i>🏠</i>Home</a>
+  <a href="#/" data-p=""><i>🗺️</i>Pipeline</a>
   <div class="sect">Pipeline</div>
   <a href="#/extract" data-p="extract"><i class="sn">1</i>Extract</a>
   <a href="#/transform" data-p="transform"><i class="sn">2</i>Transform</a>
@@ -451,7 +471,7 @@ const routes = [
 ];
 const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates"};
 function crumb(path) {
-  const parts = path.split("/").filter(Boolean), base = parts[0] || "", items = [h("a", {href: "#/"}, "Home")];
+  const parts = path.split("/").filter(Boolean), base = parts[0] || "", items = [h("a", {href: "#/"}, "Pipeline")];
   if (base) items.push(h("span", {class: "sep"}, "›"), h("a", {href: base === "mapping" ? "#/mappings" : "#/" + base}, CRUMBS[base] || base));
   if (parts[1]) items.push(h("span", {class: "sep"}, "›"), h("span", {}, parts[1] === "new" ? "New" : decodeURIComponent(parts[1])));
   return h("div", {class: "crumb"}, items);
@@ -478,38 +498,70 @@ async function route() {
 }
 addEventListener("hashchange", route); addEventListener("DOMContentLoaded", route);
 
-/* ---------- Home ---------- */
+/* ---------- Home: pipeline canvas ---------- */
+const PIPE_KEY = "sigcom-pipe";
+const pipe = () => { try { return JSON.parse(localStorage.getItem(PIPE_KEY) || "{}") || {}; } catch { return {}; } };
+const pipeSet = (patch) => localStorage.setItem(PIPE_KEY, JSON.stringify({...pipe(), ...patch}));
+const openInWorkbench = (db, sql) => { sessionStorage.setItem("sigcom-db-conn", db); localStorage.setItem("sigcom-sql-" + db, sql); location.hash = "#/database"; };
+
 async function viewHome(_, main) {
-  const c = S.state.connections.length, maps = S.state.mappings;
+  const c = S.state.connections.length, maps = S.state.mappings, P = pipe();
   let runs = []; try { runs = (await api("GET", "/api/runs")).runs; } catch { /* home works without history */ }
-  const live = runs.filter(r => !r.dry_run), ok = live.filter(r => !r.failed).length, bad = live.filter(r => r.failed).length, dry = runs.length - live.length, total = runs.length || 1;
-  const q = (icon, t, d, go) => h("a", {class: "qcard", onclick: go}, h("div", {class: "qi"}, icon), h("div", {}, h("b", {}, t), h("span", {}, d)));
-  const stage = (n, icon, t, d, href) => h("a", {class: "stage", href}, h("div", {class: "si"}, icon), h("small", {}, "STEP " + n), h("b", {}, t), h("span", {}, d));
-  main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Home"),
-    h("div", {class: "sub", style: "margin:0"}, c ? `${c} connection${c === 1 ? "" : "s"} · ${maps.length} mapping${maps.length === 1 ? "" : "s"} · ${runs.length} job${runs.length === 1 ? "" : "s"}` : "Get started by connecting a source and a target system."))),
-    h("div", {class: "stages"}, stage(1, "📥", "Extract", "Copy source data into a raw Extract table", "#/extract"), stage(2, "🔀", "Transform", "Build the Load table: visual rules or SQL", "#/transform"),
-      stage(3, "📤", "Load", "Send the Load table to the target system", "#/load"), stage(4, "📋", "Results", "Success records and error messages", "#/results")),
-    h("div", {class: "quick"},
-      q("🧩", "New Mapping", "Source → target, with field mapping", () => { location.hash = "#/mapping/new"; }),
-      q("🔌", "New Connection", "CSV, databases, REST APIs and more", () => editConnection(null)),
-      q("▶️", "Run", "Validate, dry run or load", () => { location.hash = "#/run"; }),
-      q("📋", "Run History", "Results, errors and reports", () => { location.hash = "#/results"; })),
-    c ? "" : h("div", {class: "note warn"}, "No connections yet. ", h("a", {href: "#/connections"}, "Add a source and a target connection"), " to begin."),
+  const live = runs.filter(r => !r.dry_run), last = live[0] || runs[0];
+  const count = async (t) => {
+    if (!P.db || !t || !TABLE_OK.test(t)) return null;
+    try { const r = await api("POST", `/api/connections/${encodeURIComponent(P.db)}/sql`, {sql: `SELECT COUNT(*) FROM ${t}`}); return Number(r.rows[0][0]); } catch { return -1; }
+  };
+  const [nStg, nRdy, nRej] = await Promise.all([count(P.stg), count(P.rdy), count(P.rdy ? P.rdy + "_rejects" : null)]);
+  const method = {visual: "Visual rules", sql: "SQL", proc: "Stored procedure"}[P.method] || "";
+  const fmt = (n) => n.toLocaleString();
+
+  const dataNode = (kind, label, c0, name, sub, state, go) => h("a", {class: "cn data " + state, href: "javascript:void(0)", onclick: go},
+    c0 ? sysIcon(c0.type, 34) : h("span", {class: "fico"}, kind === "table" ? "▦" : "•"),
+    h("div", {style: "min-width:0"}, h("small", {}, label), h("b", {class: name ? "" : "unset"}, name || "Not set"), h("span", {class: "s"}, sub || "")), h("i", {class: "dot"}));
+  const stepNode = (n, label, sub, state, href) => h("a", {class: "cn step " + state, href}, h("span", {class: "sn2"}, state === "ok" ? "✓" : n), h("b", {}, label), h("span", {class: "s"}, sub), h("i", {class: "dot"}));
+  const line = (on) => h("div", {class: "cline" + (on ? " on" : "")});
+  const stgDb = conn(P.db), srcC = P.src ? conn(P.src.conn) : null, tgtC = P.tgt ? conn(P.tgt.conn) : null;
+  const tblSub = (n, extra) => n == null ? "" : n < 0 ? "Table does not exist" : `${fmt(n)} row${n === 1 ? "" : "s"}${extra || ""}`;
+  const tblState = (n) => n == null ? "" : n < 0 ? "warn" : "ok";
+
+  const canvas = h("div", {class: "canvas"},
+    dataNode("system", "Source", srcC, P.src && P.src.obj, srcC ? srcC.name : "", P.src ? "ok" : "", () => { if (P.src) sessionStorage.setItem("sigcom-extract-src", P.src.conn); location.hash = "#/extract"; }),
+    line(P.src),
+    stepNode(1, "Extract", nStg == null ? "Not started" : nStg < 0 ? "Not run yet" : `${fmt(nStg)} rows copied`, nStg > 0 ? "ok" : "", "#/extract"),
+    line(nStg > 0),
+    dataNode("table", "Extract table", stgDb, P.stg, tblSub(nStg), tblState(nStg), () => P.stg ? openInWorkbench(P.db, `SELECT * FROM ${P.stg} LIMIT 100;`) : (location.hash = "#/extract")),
+    line(nStg > 0),
+    stepNode(2, "Transform", nRdy > 0 ? method || "Built" : "Not built", nRdy > 0 ? "ok" : "", "#/transform"),
+    line(nRdy > 0),
+    dataNode("table", "Load table", stgDb, P.rdy, tblSub(nRdy, nRej > 0 ? ` · ${fmt(nRej)} rejected` : ""), tblState(nRdy), () => P.rdy ? openInWorkbench(P.db, `SELECT * FROM ${P.rdy} LIMIT 100;`) : (location.hash = "#/transform")),
+    line(nRdy > 0),
+    stepNode(3, "Load", last && !last.dry_run ? `${fmt(last.loaded)} loaded` : "Not loaded", last && !last.dry_run && !last.failed ? "ok" : last && last.failed ? "warn" : "", "#/load"),
+    line(last && !last.dry_run),
+    dataNode("system", "Target", tgtC, P.tgt && P.tgt.obj, tgtC ? tgtC.name : "", P.tgt ? "ok" : "", () => { location.hash = "#/load"; }));
+
+  const resultBar = h("div", {class: "canvas-foot"},
+    last ? [h("span", {class: "badge " + (last.dry_run ? "" : last.failed ? "warn" : "ok")}, last.dry_run ? "dry run" : last.failed ? `${last.failed} problem${last.failed === 1 ? "" : "s"}` : "clean"),
+      h("span", {}, "Last run ", h("b", {}, last.id), ` · ${fmt(last.loaded)} loaded`), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(last.id)}, "Results →")]
+      : [h("span", {class: "hint", style: "margin:0"}, "No runs yet. Results appear here after the first load."), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results"}, "Results →")]);
+
+  const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0"}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
+    h("span", {class: "cap"}, (cn.kinds || []).map(k => k === "source" ? "SRC" : "TGT").join(" · ")));
+
+  main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Pipeline"),
+    h("div", {class: "sub", style: "margin:0"}, "Source → Extract table → Transform → Load table → Target. Select any step or table to open it.")),
+    P.stg || P.rdy || P.src ? h("button", {class: "sm", onclick: () => { localStorage.removeItem(PIPE_KEY); route(); }}, "Start a new pipeline") : null),
+    !c ? h("div", {class: "note warn"}, "No connections yet. ", h("a", {href: "#/connections"}, "Add a source and a target connection"), " to begin.") : null,
+    h("div", {class: "canvas-wrap"}, canvas, resultBar),
     h("div", {class: "homegrid"},
-      h("div", {class: "card"}, h("div", {class: "ctitle"}, "Job summary"),
-        h("div", {class: "bar"}, h("i", {style: `width:${ok / total * 100}%;background:var(--ok)`}), h("i", {style: `width:${bad / total * 100}%;background:var(--err)`}), h("i", {style: `width:${dry / total * 100}%;background:var(--mute)`})),
-        h("div", {class: "legend"}, h("span", {}, h("em", {style: "background:var(--ok)"}), "Live · succeeded"), h("b", {}, ok)),
-        h("div", {class: "legend"}, h("span", {}, h("em", {style: "background:var(--err)"}), "Live · with problems"), h("b", {}, bad)),
-        h("div", {class: "legend"}, h("span", {}, h("em", {style: "background:var(--mute)"}), "Dry runs"), h("b", {}, dry))),
-      h("div", {class: "card"}, h("div", {class: "ctitle"}, "Your mappings"),
-        maps.length ? h("div", {class: "alist"}, maps.slice(0, 6).map(m => h("a", {href: m.editable && !m.error ? "#/mapping/" + encodeURIComponent(m.name) : "#/mappings"}, h("span", {}, "🧩"),
-          h("div", {class: "grow"}, h("b", {}, m.name), h("br"), h("small", {}, `${m.source_object || "?"} → ${m.target_object || "?"}`)), !m.enabled && h("span", {class: "badge warn"}, "disabled"), m.error && h("span", {class: "badge err"}, "invalid"))))
-        : h("p", {class: "hint"}, "No mappings yet. Use New Mapping to create one."))),
-    runs.length ? h("div", {class: "card"}, h("div", {class: "ctitle"}, "Recent jobs"), runs.slice(0, 5).map(r => h("div", {class: "runrow"},
-      h("div", {class: "grow"}, h("b", {}, r.id), h("span", {class: "hint"}, r.objects.join(", ") || "no summary")),
-      h("span", {class: "badge " + (r.dry_run ? "" : "ok")}, r.dry_run ? "dry run" : "live"), h("span", {class: "hint"}, `${r.loaded} loaded`),
-      r.failed ? h("span", {class: "badge warn"}, `${r.failed} problem${r.failed === 1 ? "" : "s"}`) : h("span", {class: "badge ok"}, "clean"),
-      h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(r.id)}, "Open")))) : "");
+      h("div", {class: "card"}, h("div", {class: "row", style: "align-items:center;margin-bottom:10px"}, h("div", {class: "ctitle grow", style: "margin:0"}, "Connections"),
+        h("button", {class: "sm", onclick: () => editConnection(null)}, "+ Add")),
+        c ? h("div", {class: "ctiles"}, S.state.connections.map(tile)) : h("p", {class: "hint"}, "Nothing connected yet.")),
+      h("div", {class: "card"}, h("div", {class: "ctitle"}, "Recent runs"),
+        runs.length ? runs.slice(0, 6).map(r => h("div", {class: "runrow"},
+          h("div", {class: "grow"}, h("b", {}, r.id), h("span", {class: "hint"}, r.objects.join(", ") || "no summary")),
+          h("span", {class: "badge " + (r.dry_run ? "" : "ok")}, r.dry_run ? "dry run" : "live"), h("span", {class: "hint"}, `${r.loaded} loaded`),
+          h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(r.id)}, "Open"))) : h("p", {class: "hint"}, "No runs yet."))));
 }
 
 /* ---------- Connections ---------- */
@@ -1422,6 +1474,7 @@ const kv = (k, v) => h("div", {class: "sumrow"}, h("span", {}, k), h("b", {}, v 
 const stat = (label, value, cls) => h("div", {class: "tile " + (cls || "")}, h("b", {}, value), h("span", {}, label));
 function connPicker(list, cur) {
   const sel = h("select", {value: cur}, list.map(c => h("option", {value: c.name}, `${c.name} · ${typeLabel(c.type)}`)));
+  if (cur) sel.value = cur;
   const slot = h("span", {style: "display:inline-flex;flex:none"});
   const draw = () => { const c = conn(sel.value); slot.replaceChildren(c ? sysIcon(c.type, 30) : ""); };
   sel.style.cssText += ";flex:1;min-width:0"; sel.addEventListener("change", draw); draw();
@@ -1440,12 +1493,13 @@ async function viewLoad(_, main) {
     h("p", {}, !dbs.length ? "Add a connection of type “SQL database” that holds the load-ready table." : "Add Salesforce, Veeva Vault or another target."),
     h("button", {class: "primary", onclick: () => editConnection(null)}, "+ Add connection")));
   let pre = null; try { pre = JSON.parse(sessionStorage.getItem("sigcom-load-src") || "null"); } catch {} sessionStorage.removeItem("sigcom-load-src");
+  const P0 = pipe(); if (!pre && P0.rdy && P0.db) pre = {conn: P0.db, table: P0.rdy};
   const st = {rows: [], srcCols: [], tgtFields: [], base: null, notes: [], unmatched: [], filter: "", busy: false};
   const dbPick = connPicker(dbs, pre && dbs.some(c => c.name === pre.conn) ? pre.conn : dbs[0].name);
-  const tgtPick = connPicker(tgts, tgts.some(c => c.name === S.state.defaults.target) ? S.state.defaults.target : tgts[0].name);
+  const tgtPick = connPicker(tgts, P0.tgt && tgts.some(c => c.name === P0.tgt.conn) ? P0.tgt.conn : tgts.some(c => c.name === S.state.defaults.target) ? S.state.defaults.target : tgts[0].name);
   const dbSel = dbPick.sel, tgtSel = tgtPick.sel;
   const tbl = h("input", {list: "dl-load-tbl", value: pre ? pre.table : "", placeholder: "Load table", oninput: () => { st.rows = []; autoName(); drawAll(); }});
-  const tobj = h("input", {list: "dl-load-obj", placeholder: "Target object", oninput: () => { st.rows = []; autoName(); drawAll(); }});
+  const tobj = h("input", {list: "dl-load-obj", placeholder: "Target object", value: P0.tgt && P0.tgt.conn === tgtSel.value ? P0.tgt.obj || "" : "", oninput: () => { st.rows = []; autoName(); drawAll(); }});
   const dlT = h("datalist", {id: "dl-load-tbl"}), dlO = h("datalist", {id: "dl-load-obj"}), dlF = h("datalist", {id: "dl-load-tf"});
   const hintT = h("div", {class: "hint"}), hintO = h("div", {class: "hint"});
   const tm = tableManager({db: () => dbSel.value, name: () => tbl.value.trim(), also: (t) => [t + "_rejects"], onChange: () => { st.rows = []; drawAll(); }});
@@ -1560,6 +1614,7 @@ async function viewLoad(_, main) {
     try {
       const {m, r} = await save();
       if (r.warnings && r.warnings.length) msg.replaceChildren(r.warnings.map(w => h("div", {class: "note warn"}, w)));
+      pipeSet({db: dbSel.value, rdy: tbl.value.trim(), tgt: {conn: tgtSel.value, obj: tobj.value.trim()}});
       term.style.display = ""; st.busy = true; drawSummary(); term.scrollIntoView({behavior: "smooth", block: "nearest"});
       poll((await api("POST", "/api/jobs", {objects: [m.name], results_connection: sw.checked ? dbSel.value : undefined, ...p})).id);
     } catch (e) { st.busy = false; drawSummary(); if (e.message !== "Cancelled") msg.replaceChildren(errBox(e.message)); }
@@ -1683,6 +1738,7 @@ async function viewExtract(_, main) {
   async function start() {
     const x = {source_connection: srcSel.value, source_object: obj.value.trim(), target_connection: dbSel.value, table: table.value.trim(), mode: mode.value,
       limit: limit.value ? Number(limit.value) : undefined, columns: st.fields.length && st.picked.size < st.fields.length ? [...st.picked] : undefined};
+    pipeSet({src: {conn: x.source_connection, obj: x.source_object}, db: x.target_connection, stg: x.table});
     result.replaceChildren(); log.replaceChildren(); term.style.display = ""; st.busy = true; drawSummary(); term.scrollIntoView({behavior: "smooth", block: "nearest"});
     try { poll((await api("POST", "/api/jobs", {action: "extract", extract: x})).id, x); } catch (e) { toast(e.message); st.busy = false; drawSummary(); }
   }
@@ -1923,11 +1979,12 @@ async function viewTransform(_, main) {
     h("p", {}, !dbs.length ? "Add a connection of type “SQL database” that holds the extract table." : "The target tells Transform which fields the Load table needs."),
     h("button", {class: "primary", onclick: () => editConnection(null)}, "+ Add connection")));
   let pre = null; try { pre = JSON.parse(sessionStorage.getItem("sigcom-tx-src") || "null"); } catch {} sessionStorage.removeItem("sigcom-tx-src");
+  const P0 = pipe(); if (!pre && P0.stg && P0.db) pre = {conn: P0.db, table: P0.stg};
   const st = {rows: [], srcCols: [], tgtFields: [], base: null, notes: [], filter: "", busy: false, built: null};
   const dbPick = connPicker(dbs, pre && dbs.some(c => c.name === pre.conn) ? pre.conn : dbs[0].name);
-  const tgtPick = connPicker(tgts, tgts.some(c => c.name === S.state.defaults.target) ? S.state.defaults.target : tgts[0].name), dbSel = dbPick.sel, tgtSel = tgtPick.sel;
+  const tgtPick = connPicker(tgts, P0.tgt && tgts.some(c => c.name === P0.tgt.conn) ? P0.tgt.conn : tgts.some(c => c.name === S.state.defaults.target) ? S.state.defaults.target : tgts[0].name), dbSel = dbPick.sel, tgtSel = tgtPick.sel;
   const tbl = h("input", {list: "dl-tx-tbl", value: pre ? pre.table : "", placeholder: "Extract table", oninput: () => { st.rows = []; drawAll(); }});
-  const tobj = h("input", {list: "dl-tx-obj", placeholder: "Target object", oninput: () => { st.rows = []; autoName(); drawAll(); }});
+  const tobj = h("input", {list: "dl-tx-obj", placeholder: "Target object", value: P0.tgt && P0.tgt.conn === tgtSel.value ? P0.tgt.obj || "" : "", oninput: () => { st.rows = []; autoName(); drawAll(); }});
   const dlT = h("datalist", {id: "dl-tx-tbl"}), dlO = h("datalist", {id: "dl-tx-obj"}), hintT = h("div", {class: "hint"}), hintO = h("div", {class: "hint"});
   let nameEdited = false;
   const loadIn = h("input", {placeholder: "Load table name", oninput: () => { nameEdited = true; drawAll(); }}), nameErr = h("div", {class: "fielderr"});
@@ -2102,6 +2159,7 @@ async function viewTransform(_, main) {
   async function build() {
     msg.replaceChildren(); result.replaceChildren(); previewBox.replaceChildren(); log.replaceChildren();
     let mapping; try { mapping = assemble(); } catch (e) { return msg.replaceChildren(errBox(e.message)); }
+    pipeSet({db: dbSel.value, stg: tbl.value.trim(), tgt: {conn: tgtSel.value, obj: tobj.value.trim()}, rdy: loadName(), method: method.value});
     term.style.display = ""; st.busy = true; st.built = null; drawSummary(); term.scrollIntoView({behavior: "smooth", block: "nearest"});
     try { poll((await api("POST", "/api/jobs", {action: "transform", transform: {db_connection: dbSel.value, load_table: loadName(), mapping, limit: limitBox.value ? Number(limitBox.value) : undefined}})).id); }
     catch (e) { st.busy = false; drawSummary(); msg.replaceChildren(errBox(e.message)); }
@@ -2131,6 +2189,7 @@ async function viewTransform(_, main) {
   }
   async function runSql() {
     if (st.busy) return; const e0 = cur(); if (!e0.ta.value.trim()) return toast(method.value === "proc" ? "Write the procedure first" : "Write some SQL first");
+    pipeSet({db: dbSel.value, stg: tbl.value.trim(), tgt: {conn: tgtSel.value, obj: tobj.value.trim()}, rdy: loadName(), method: method.value});
     msg.replaceChildren(); result.replaceChildren(); previewBox.replaceChildren(); st.busy = true; drawSummary(); const t0 = performance.now();
     try {
       const r = await api("POST", `/api/connections/${enc(dbSel.value)}/sql`, {sql: method.value === "proc" ? e0.ta.value.trim() : e0.text()});
