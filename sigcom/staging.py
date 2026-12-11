@@ -155,6 +155,75 @@ def _read_csv(path: Path) -> tuple[list[str], list[dict]]:
         return list(reader.fieldnames or []), list(reader)
 
 
+def load_outcomes(obj, out_dir: Path, run_id: str) -> tuple[list[dict], list[dict]]:
+    """What happened to each source row of one mapping in a finished run: (successes, errors)."""
+    out_dir, ok, errs = Path(out_dir), [], []
+    if not run_id.endswith("_dryrun"):
+        for r in read_results(out_dir / f"{obj.name}_results.json"):
+            if r.get("responseStatus") in SUCCESS_STATUSES:
+                ok.append({"_run_id": run_id, "_source_id": r.get("_source_id"),
+                           "target_id": (r.get("data") or {}).get("id"),
+                           "response_status": r.get("responseStatus")})
+    for suffix, stage in (("", "TRANSFORM"), ("_deferred", "DEFERRED_TRANSFORM")):
+        _, rej = _read_csv(out_dir / f"{obj.name}{suffix}_rejected.csv")
+        errs += [{"_run_id": run_id, "_stage": stage, "_row": r.get("_row"),
+                  "_source_id": r.get(obj.source_key) or r.get(obj.source_key.lower()),
+                  "_error_message": r.get("_errors")} for r in rej]
+    for suffix in ("", "_deferred"):
+        for r in read_results(out_dir / f"{obj.name}{suffix}_results.json"):
+            if r.get("responseStatus") in SUCCESS_STATUSES:
+                continue
+            etype, efield, emsg = _flat_errors(r.get("errors") or [])
+            errs.append({"_run_id": run_id, "_stage": "TARGET" if not suffix else "DEFERRED_TARGET",
+                         "_row": r.get("_row"), "_source_id": r.get("_source_id"),
+                         "_error_type": etype, "_error_field": efield, "_error_message": emsg})
+    return ok, errs
+
+
+LOAD_STATUS, TARGET_ID, LOAD_ERROR, LOAD_RUN, LOADED_AT = "_load_status", "_target_id", "_load_error", "_load_run_id", "_loaded_at"
+
+
+def write_back_status(conn, obj, out_dir: Path, run_id: str) -> int:
+    """After a live load, record each row's outcome on the Load table it came from (matched on the source key):
+    ``_load_status`` (success / failed), ``_target_id``, ``_load_error``, ``_load_run_id``, ``_loaded_at``.
+    Rows the run did not touch keep whatever they had. Returns the number of rows updated."""
+    if run_id.endswith("_dryrun") or not isinstance(conn, SqlConnector):
+        return 0
+    sa = _sa()
+    engine, schema = conn.engine, conn.schema
+    insp = sa.inspect(engine)
+    table = obj.source_object
+    if not insp.has_table(table, schema=schema):
+        return 0
+    have = {c["name"].lower(): c["name"] for c in insp.get_columns(table, schema=schema)}
+    key = have.get(obj.source_key.lower())
+    if not key:
+        return 0
+    ok, errs = load_outcomes(obj, out_dir, run_id)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    outcome: dict[str, dict] = {}
+    for r in errs:              # a row can fail locally and never reach the target; keep the first reason
+        if r.get("_source_id") not in (None, ""):
+            outcome.setdefault(str(r["_source_id"]), {"s": "failed", "t": None, "e": str(r.get("_error_message") or "")[:1000]})
+    for r in ok:
+        if r.get("_source_id") not in (None, ""):
+            outcome[str(r["_source_id"])] = {"s": "success", "t": None if r.get("target_id") is None else str(r["target_id"]), "e": None}
+    if not outcome:
+        return 0
+    quote = engine.dialect.identifier_preparer.quote
+    qualified = f"{quote(schema) + '.' if schema else ''}{quote(table)}"
+    with engine.begin() as db:
+        for c in (LOAD_STATUS, TARGET_ID, LOAD_ERROR, LOAD_RUN, LOADED_AT):
+            if c.lower() not in have:
+                db.exec_driver_sql(f"ALTER TABLE {qualified} ADD COLUMN {quote(c)} TEXT")
+                have[c.lower()] = c
+        stmt = sa.text(f"UPDATE {qualified} SET {quote(have[LOAD_STATUS])} = :s, {quote(have[TARGET_ID])} = :t, "
+                       f"{quote(have[LOAD_ERROR])} = :e, {quote(have[LOAD_RUN])} = :r, {quote(have[LOADED_AT])} = :a "
+                       f"WHERE {quote(key)} = :k")
+        db.execute(stmt, [{"s": v["s"], "t": v["t"], "e": v["e"], "r": run_id, "a": stamp, "k": k} for k, v in outcome.items()])
+    return len(outcome)
+
+
 def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str = "") -> dict[str, int]:
     """Write load-ready / success / error tables for each mapping of a finished run. Returns rows per table."""
     sql = _sql_connector(conn)
@@ -170,32 +239,13 @@ def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str
             written[f"{base}_load_ready"] = write_rows(
                 sql, f"{base}_load_ready", ready_cols, [{"_run_id": run_id, **r} for r in rows])
 
+        ok, errs = load_outcomes(obj, out_dir, run_id)
+
         # 2. success: source id -> target id (live runs only)
-        if not dry:
-            ok = []
-            for r in read_results(out_dir / f"{obj.name}_results.json"):
-                if r.get("responseStatus") in SUCCESS_STATUSES:
-                    ok.append({"_run_id": run_id, "_source_id": r.get("_source_id"),
-                               "target_id": (r.get("data") or {}).get("id"),
-                               "response_status": r.get("responseStatus")})
-            if ok:
-                written[f"{base}_load_success"] = write_rows(sql, f"{base}_load_success", SUCCESS_COLUMNS, ok)
+        if ok and not dry:
+            written[f"{base}_load_success"] = write_rows(sql, f"{base}_load_success", SUCCESS_COLUMNS, ok)
 
         # 3. errors: local rejects (validation/transform) and the target's own error messages
-        errs: list[dict] = []
-        for suffix, stage in (("", "TRANSFORM"), ("_deferred", "DEFERRED_TRANSFORM")):
-            _, rej = _read_csv(out_dir / f"{obj.name}{suffix}_rejected.csv")
-            errs += [{"_run_id": run_id, "_stage": stage, "_row": r.get("_row"),
-                      "_source_id": r.get(obj.source_key) or r.get(obj.source_key.lower()),
-                      "_error_message": r.get("_errors")} for r in rej]
-        for suffix in ("", "_deferred"):
-            for r in read_results(out_dir / f"{obj.name}{suffix}_results.json"):
-                if r.get("responseStatus") in SUCCESS_STATUSES:
-                    continue
-                etype, efield, emsg = _flat_errors(r.get("errors") or [])
-                errs.append({"_run_id": run_id, "_stage": "TARGET" if not suffix else "DEFERRED_TARGET",
-                             "_row": r.get("_row"), "_source_id": r.get("_source_id"),
-                             "_error_type": etype, "_error_field": efield, "_error_message": emsg})
         if errs:
             written[f"{base}_load_errors"] = write_rows(sql, f"{base}_load_errors", ERROR_COLUMNS, errs)
 
@@ -506,3 +556,18 @@ def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], lis
         r.setdefault(EXTRACT_ERROR, "")
     order = [ROW_ID, EXTRACT_STATUS] + middle + [EXTRACT_ERROR] + ([EXTRACT_MARK] if EXTRACT_MARK in have else [])
     return order, data
+
+
+def table_kinds(conn) -> dict[str, str]:
+    """Which tables were made by an extract ("ext") or a transform ("load"), judged by their marker column
+    rather than their name, so a table called e.g. tgt_vault_application_v is still recognised."""
+    sql = _sql_connector(conn)
+    insp = _sa().inspect(sql.engine)
+    out = {}
+    for t in insp.get_table_names(schema=sql.schema):
+        cols = {c["name"] for c in insp.get_columns(t, schema=sql.schema)}
+        if EXTRACT_MARK in cols:
+            out[t] = "ext"
+        elif BUILD_MARK in cols and not t.endswith("_rejects"):
+            out[t] = "load"
+    return out

@@ -266,6 +266,15 @@ class MigrationPipeline:
                     export_target_errors(self.objects, self.out_dir)
                 except Exception as exc:  # error-report failures must not abort the run
                     log.warning("Could not write target error report: %s", exc)
+        if not self.dry_run:      # record each row's outcome on the Load table it was read from
+            from .staging import write_back_status
+            for obj in self.objects:
+                try:
+                    n = write_back_status(self.hub.get(self.hub.source_name(obj)), obj, self.out_dir, self.run_id)
+                    if n:
+                        log.info("[%s] Load status and target id written back to %s (%d row(s))", obj.name, obj.source_object, n)
+                except Exception as exc:  # the load itself already happened; report and carry on
+                    log.warning("[%s] Could not write load status back to the source table: %s", obj.name, exc)
         if self.results_connection:
             try:
                 from .staging import publish_results

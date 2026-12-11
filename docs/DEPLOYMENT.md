@@ -5,8 +5,11 @@ For the engineer who has to run the Sigcom Migration Workbench on a server. Read
 
 ## 1. Security model (read this first)
 
-* The web UI has **no login**. Anyone who can reach the port can read connection details,
-  run extracts, run SQL against the staging database and **load data into the target systems**.
+* The web UI has its own **sign-in** (local accounts: Administrator and User; accounts in `config/users.json`,
+  audit trail in `output/audit_log.jsonl`). The first visit asks for the first administrator, so open it yourself
+  right after deploying. Anyone who can sign in can run extracts, run SQL against the staging database and
+  **load data into the target systems**; only administrators manage users and connections.
+* Sign-in does not encrypt traffic: passwords and session cookies travel in clear text over plain HTTP.
 * By default it listens on `127.0.0.1` only and rejects any request whose `Host` header is not a
   loopback name. Writes need an `X-Sigcom-UI: 1` header.
 * Therefore a deployment must put **authentication in front of it** (reverse proxy with SSO / basic

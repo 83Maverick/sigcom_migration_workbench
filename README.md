@@ -65,7 +65,7 @@ python -m sigcom serve [--port 8765] [--no-browser]
 
 Any **SQL database** connection (PostgreSQL, MySQL, SQL Server, Oracle, SQLite) can be the staging area:
 
-The pipeline works with two tables: the **Extract table** (`stg_*`, raw source values) and the **Load table** (`rdy_<target object>`, one column per target field holding the final transformed values).
+The pipeline works with two tables: the **Extract table** (`stg_*`, raw source values) and the **Load table** (`inj_<target object>`, one column per target field holding the final transformed values).
 
 1. **Extract** (UI: *Extract*) - copy source data into the Extract table.
 2. **Transform** (UI: *Transform*) - build the Load table from the Extract table with **Visual rules** (source column, fixed value or ƒx conversions per target field), with **SQL** (`CREATE TABLE ... AS SELECT`) or with a **stored procedure** (created and called from the page). *Generate from rules* writes the equivalent SQL or procedure, and the page shows whether the script is still in sync with the field rules. Rows failing a rule are written to `<load table>_rejects` with the reason.
@@ -80,7 +80,7 @@ Extract, Transform and Load each show whether their table exists and offer **Del
 | What | Pattern | Example |
 |---|---|---|
 | Staging table (Extract) | `stg_<system>_<object>` | `stg_sf_account`, `stg_vault_product_v` |
-| Load table (built in Transform) | `rdy_<target object>` | `rdy_account_v` |
+| Load table (built in Transform) | `inj_<target object>` | `inj_account_v` |
 | Load mapping (Load) | `<table>_to_<target object>` | `stg_sf_account_to_account_v` |
 | Result tables | `<mapping>_load_ready` / `_load_success` / `_load_errors` | `stg_sf_account_to_account_v_load_errors` |
 
@@ -117,8 +117,11 @@ from template* (or **Use** on the Templates page); **Export** gives a plain mapp
 pick your own.
 
 The server listens on `127.0.0.1` only, rejects non-loopback `Host` headers, and requires an
-`X-Sigcom-UI` header on every write. There is **no login**: do not expose it on a network
-(use an SSH tunnel if you must reach it remotely).
+`X-Sigcom-UI` header on every write. Users **sign in** with local accounts (the first visit creates the
+administrator; admins add users under *Users*). Passwords are stored as salted scrypt hashes in
+`config/users.json` (gitignored); every sign-in, user or connection change and job is recorded in
+`output/audit_log.jsonl` and shown under *Results → Activity*. Sign-in is not encryption: still keep it on
+`127.0.0.1`, an SSH tunnel or an HTTPS reverse proxy.
 
 ## Project layout
 
