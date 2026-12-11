@@ -1760,8 +1760,8 @@ async function viewExtract(_, main) {
     tm.refresh(); const r = (j.result || {}).extract;
     if (!r) return result.replaceChildren(h("div", {class: "note err"}, "The extract did not finish - see the log above. Nothing is changed when the table name is refused."));
     result.replaceChildren(h("div", {class: "resultcard okc"}, h("h3", {}, "Extract complete"),
-      h("div", {class: "tiles"}, stat("Rows", r.rows.toLocaleString(), "ok"), stat("Columns", r.columns.length), stat("Seconds", r.seconds)),
-      h("div", {class: "note ok", style: "margin-top:0"}, "Created ", h("span", {class: "tablename"}, r.table), ` in ${x.target_connection}.`),
+      h("div", {class: "tiles"}, stat("Rows", r.rows.toLocaleString(), "ok"), stat("Failed", (r.failed || 0).toLocaleString(), r.failed ? "warn" : "ok"), stat("Columns", r.columns.length), stat("Seconds", r.seconds)),
+      h("div", {class: "note ok", style: "margin-top:0"}, "Created ", h("span", {class: "tablename"}, r.table), ` in ${x.target_connection}. Every row also gets `, h("code", {}, "_row_id"), ", ", h("code", {}, "_extract_status"), " and ", h("code", {}, "_extract_error"), " columns."),
       h("div", {class: "row", style: "margin:12px 0 4px"},
         h("button", {class: "primary", onclick: () => { sessionStorage.setItem("sigcom-tx-src", JSON.stringify({conn: x.target_connection, table: r.table})); location.hash = "#/transform"; }}, "Continue to Transform →"),
         h("button", {onclick: () => { sessionStorage.setItem("sigcom-db-conn", x.target_connection); localStorage.setItem("sigcom-sql-" + x.target_connection, `SELECT * FROM ${r.table} LIMIT 100;`); location.hash = "#/database"; }}, "Browse in SQL workbench")),
