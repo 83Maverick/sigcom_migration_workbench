@@ -1487,7 +1487,7 @@ function logLine(line) { return h("div", {class: /ERROR|ABORTED|UNEXPECTED/.test
 async function viewLoad(_, main) {
   const dbs = S.state.connections.filter(c => c.type === "sql"), tgts = targets();
   main.append(pipelineBar("load"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Load"),
-    h("div", {class: "sub", style: "margin:0"}, "Send the Load table built in Transform (rdy_…) to the target object. Its columns already carry the final values, so fields match one-to-one; rehearse with a dry run, then load. Successes and errors are written back to the database."))));
+    h("div", {class: "sub", style: "margin:0"}, "Send the Load table built in Transform (inj_…) to the target object. Its columns already carry the final values, so fields match one-to-one; rehearse with a dry run, then load. Successes and errors are written back to the database."))));
   if (!dbs.length || !tgts.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📤"),
     h("b", {}, !dbs.length ? "Connect a staging database first" : "Connect a target system first"),
     h("p", {}, !dbs.length ? "Add a connection of type “SQL database” that holds the load-ready table." : "Add Salesforce, Veeva Vault or another target."),
@@ -1895,11 +1895,11 @@ function sqlResultView(r, ms, opts = {}) {
 const SNIPPETS = [
   ["Preview a table", "Show the first rows of a table", "-- Show the first 100 rows of a table\nSELECT *\nFROM stg_sf_account\nLIMIT 100;"],
   ["Create a load table", "Build the target-ready table. Name the columns exactly like the target fields.",
-    "-- Load table: one column per target field, named exactly like the target field.\nDROP TABLE IF EXISTS rdy_account;\nCREATE TABLE rdy_account AS\nSELECT\n  id                    AS _source_id,\n  name                  AS name__v,\n  UPPER(billingcountry) AS country__v,\n  CURRENT_TIMESTAMP     AS _built_at\nFROM stg_sf_account\nWHERE isdeleted = 'false';"],
-  ["Clean values in a table", "Trim, fix or default values with UPDATE", "-- Clean values in the load table\nUPDATE rdy_account\nSET name__v = TRIM(name__v)\nWHERE name__v IS NOT NULL;"],
-  ["Find duplicate keys", "A key that appears twice will be rejected at load time", "-- Keys that appear more than once\nSELECT _source_id, COUNT(*) AS copies\nFROM rdy_account\nGROUP BY _source_id\nHAVING COUNT(*) > 1;"],
+    "-- Load table: one column per target field, named exactly like the target field.\nDROP TABLE IF EXISTS inj_account;\nCREATE TABLE inj_account AS\nSELECT\n  id                    AS _source_id,\n  name                  AS name__v,\n  UPPER(billingcountry) AS country__v,\n  CURRENT_TIMESTAMP     AS _built_at\nFROM stg_sf_account\nWHERE isdeleted = 'false';"],
+  ["Clean values in a table", "Trim, fix or default values with UPDATE", "-- Clean values in the load table\nUPDATE inj_account\nSET name__v = TRIM(name__v)\nWHERE name__v IS NOT NULL;"],
+  ["Find duplicate keys", "A key that appears twice will be rejected at load time", "-- Keys that appear more than once\nSELECT _source_id, COUNT(*) AS copies\nFROM inj_account\nGROUP BY _source_id\nHAVING COUNT(*) > 1;"],
   ["Call a stored procedure", "Run transformation logic you keep in the database", "-- Run a stored procedure\nCALL transform_accounts();"],
-  ["Drop a table", "Remove a table you no longer need", "-- Remove a table (cannot be undone)\nDROP TABLE IF EXISTS rdy_account;"],
+  ["Drop a table", "Remove a table you no longer need", "-- Remove a table (cannot be undone)\nDROP TABLE IF EXISTS inj_account;"],
 ];
 
 /* ---------- SQL workbench ---------- */
@@ -1925,7 +1925,7 @@ function viewDatabase(_, main) {
   const tlist = h("div", {class: "tl"}), tcount = h("span", {class: "hint", style: "margin:0"});
   async function loadTables() {
     tlist.replaceChildren(h("div", {class: "hint", style: "padding:8px"}, "Loading…"));
-    try { st.tables = (await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/objects`)).objects || []; drawTables(); }
+    try { const r = await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/objects`); st.tables = r.objects || []; st.kinds = r.kinds || {}; drawTables(); }
     catch (e) { tlist.replaceChildren(h("div", {class: "note err", style: "margin:6px"}, e.message)); }
   }
   function drawTables() {
@@ -1935,7 +1935,7 @@ function viewDatabase(_, main) {
     tlist.replaceChildren(...rows.map(t => {
       const cols = h("div", {class: "tl-cols", style: "display:none"}); let loaded = false;
       const caret = h("span", {class: "tl-caret"}, "▸");
-      const kind = /^stg_/.test(t) ? "ext" : /^rdy_/.test(t) ? "load" : "";
+      const kind = (st.kinds || {})[t] || (/^stg_/.test(t) ? "ext" : /^(inj|rdy)_/.test(t) ? "load" : "");
       const head = h("div", {class: "tl-item"}, caret, h("span", {class: "tl-name", title: "Click to preview", onclick: () => { ed.setSql(`SELECT *\nFROM ${t}\nLIMIT 100;`); runIt(); }}, t),
         kind ? h("span", {class: "tl-tag " + kind}, kind === "ext" ? "extract" : "load") : null,
         h("button", {class: "sm tl-btn", title: "Show columns", onclick: async () => {
@@ -1965,7 +1965,7 @@ function viewDatabase(_, main) {
   main.append(h("div", {style: "width:min(420px,100%);margin:0 0 14px"}, picker),
     h("div", {class: "dbwrap"}, side, h("div", {class: "stack"}, h("div", {class: "ed-card"}, toolbar, ed.el), out,
       h("div", {class: "tips"}, h("b", {}, "Two tables per object: "), h("span", {class: "tl-tag ext"}, "extract"), " ", h("code", {}, "stg_<system>_<object>"), " holds the raw data · ",
-        h("span", {class: "tl-tag load"}, "load"), " ", h("code", {}, "rdy_<target object>"), " holds the transformed, target-ready values. Statements separated by ", h("code", {}, ";"), " run as one transaction - if one fails, none are saved."))));
+        h("span", {class: "tl-tag load"}, "load"), " ", h("code", {}, "inj_<target object>"), " holds the transformed, target-ready values. Statements separated by ", h("code", {}, ";"), " run as one transaction - if one fails, none are saved."))));
   updateHint(); loadTables();
 }
 
@@ -1988,7 +1988,7 @@ async function viewTransform(_, main) {
   const dlT = h("datalist", {id: "dl-tx-tbl"}), dlO = h("datalist", {id: "dl-tx-obj"}), hintT = h("div", {class: "hint"}), hintO = h("div", {class: "hint"});
   let nameEdited = false;
   const loadIn = h("input", {placeholder: "Load table name", oninput: () => { nameEdited = true; drawAll(); }}), nameErr = h("div", {class: "fielderr"});
-  const autoName = () => { if (!nameEdited) loadIn.value = tobj.value.trim() ? ("rdy_" + slugId(tobj.value, 50)).slice(0, 55) : ""; };
+  const autoName = () => { if (!nameEdited) loadIn.value = tobj.value.trim() ? ("inj_" + slugId(tobj.value, 50)).slice(0, 55) : ""; };
   const keyCol = h("select", {onchange: () => drawSummary()});
   const method = seg([["visual", "Visual rules", "Pick fields and build conversions with the ƒx editor"], ["sql", "SQL", "Write SQL that creates the Load table"],
     ["proc", "Stored procedure", "Create a procedure in the database and run it to build the Load table"]], "visual", () => drawAll());
@@ -2062,7 +2062,7 @@ async function viewTransform(_, main) {
       (st.notes || []).slice(0, 2).map(n => h("div", {class: "hint"}, "• " + n)), list);
   }
   function genSql() {
-    const name = loadName() || "rdy_table", t = tbl.value.trim(), qs = (v) => "'" + String(v).replace(/'/g, "''") + "'";
+    const name = loadName() || "inj_table", t = tbl.value.trim(), qs = (v) => "'" + String(v).replace(/'/g, "''") + "'";
     const items = st.rows.filter(used).map(r => {
       let e = r.source ? r.source : qs(r.constant), todo = [];
       for (const sp of (r.transforms || [])) { const nm = typeof sp === "string" ? sp : Object.keys(sp)[0];
@@ -2074,7 +2074,7 @@ async function viewTransform(_, main) {
     return `-- Load table ${name}, built from ${t}.\n-- One column per target field, named exactly like the target field.\nDROP TABLE IF EXISTS ${name};\nCREATE TABLE ${name} AS\nSELECT\n${body}\nFROM ${t};`;
   }
   function genProc() {
-    const name = loadName() || "rdy_table", proc = "sp_build_" + name.replace(/^rdy_/, "");
+    const name = loadName() || "inj_table", proc = "sp_build_" + name.replace(/^(inj|rdy)_/, "");
     const body = genSql().split("\n").filter((l, i) => i > 1).map(l => "    " + l).join("\n");
     return `-- Stored procedure that rebuilds ${name} from ${tbl.value.trim()} (PostgreSQL syntax - adapt it for your database).\nCREATE OR REPLACE PROCEDURE ${proc}()\nLANGUAGE plpgsql\nAS $$\nBEGIN\n${body}\nEND;\n$$;\n\nCALL ${proc}();`;
   }
@@ -2093,7 +2093,7 @@ async function viewTransform(_, main) {
       h("button", {title: "Fill the editor with a procedure that matches the field rules", onclick: () => {
         if (!st.rows.length) return toast("Match fields first - the generated procedure follows the field list"); edP.setSql(genProc()); }}, "Generate from rules"),
       h("button", {onclick: () => edP.setSql("")}, "Clear"), h("span", {class: "grow"}), h("span", {class: "hint", style: "margin:0"}, "Ctrl+Enter creates and runs it")), edP.el), syncProc,
-      h("div", {class: "hint", style: "margin-top:8px"}, "Running creates (or replaces) the procedure in the database and then calls it. It must create the Load table ", h("code", {}, loadName() || "rdy_…"),
+      h("div", {class: "hint", style: "margin-top:8px"}, "Running creates (or replaces) the procedure in the database and then calls it. It must create the Load table ", h("code", {}, loadName() || "inj_…"),
         " with a ", h("code", {}, "_source_id"), " column. To use a procedure that already exists, replace the script with ", h("code", {}, "CALL your_procedure();"), "."));
   }
   function drawSql() {
@@ -2101,7 +2101,7 @@ async function viewTransform(_, main) {
       h("button", {title: "Fill the editor with SQL that matches the visual rules (trim, upper, lower, fixed values)", onclick: () => {
         if (!st.rows.length) return toast("Match fields first - the generated SQL follows the field list"); ed.setSql(genSql()); }}, "Generate from rules"),
       h("button", {onclick: () => ed.setSql("")}, "Clear"), h("span", {class: "grow"}), h("span", {class: "hint", style: "margin:0"}, "Ctrl+Enter runs the editor (or the selection)")), ed.el), syncSql,
-      h("div", {class: "hint", style: "margin-top:8px"}, "Your SQL must create the Load table ", h("code", {}, loadName() || "rdy_…"), ". Include a ", h("code", {}, "_source_id"), " column (the key of each row) - the Load step uses it to report successes and errors."));
+      h("div", {class: "hint", style: "margin-top:8px"}, "Your SQL must create the Load table ", h("code", {}, loadName() || "inj_…"), ". Include a ", h("code", {}, "_source_id"), " column (the key of each row) - the Load step uses it to report successes and errors."));
   }
   function checks() {
     const v = method.value === "visual";

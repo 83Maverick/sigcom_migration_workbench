@@ -265,7 +265,14 @@ class App(ToolsMixin):
     def list_objects(self, name: str) -> dict:
         conn = self._connector(name)
         try:
-            return {"objects": conn.list_objects()}
+            out = {"objects": conn.list_objects()}
+            if conn.type == "sql":
+                from ..staging import table_kinds
+                try:
+                    out["kinds"] = table_kinds(conn)
+                except Exception:      # the badges are a nicety; never block the table list
+                    pass
+            return out
         except (ConnectorError, ConfigError) as exc:
             raise ApiError(str(exc), 502) from None
         finally:

@@ -506,3 +506,18 @@ def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], lis
         r.setdefault(EXTRACT_ERROR, "")
     order = [ROW_ID, EXTRACT_STATUS] + middle + [EXTRACT_ERROR] + ([EXTRACT_MARK] if EXTRACT_MARK in have else [])
     return order, data
+
+
+def table_kinds(conn) -> dict[str, str]:
+    """Which tables were made by an extract ("ext") or a transform ("load"), judged by their marker column
+    rather than their name, so a table called e.g. tgt_vault_application_v is still recognised."""
+    sql = _sql_connector(conn)
+    insp = _sa().inspect(sql.engine)
+    out = {}
+    for t in insp.get_table_names(schema=sql.schema):
+        cols = {c["name"] for c in insp.get_columns(t, schema=sql.schema)}
+        if EXTRACT_MARK in cols:
+            out[t] = "ext"
+        elif BUILD_MARK in cols and not t.endswith("_rejects"):
+            out[t] = "load"
+    return out
