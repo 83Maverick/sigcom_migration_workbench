@@ -401,6 +401,53 @@ class App(ToolsMixin):
                         "has_summary": summary is not None})
         return {"runs": out}
 
+    def report(self, q: dict) -> dict:
+        """Extract or load report read from the staging tables, filtered by date range, status and text."""
+        from ..staging import extract_tables, report_rows, table_rows
+
+        def one(key: str) -> str:
+            return ((q.get(key) or [""])[0] or "").strip()
+        kind, status, text, table = one("type") or "load", one("status"), one("text").lower(), one("table")
+        date_from, date_to, mode = one("from"), one("to"), one("mode")      # dates are YYYY-MM-DD, inclusive
+        limit = int(one("limit") or 0)
+        if kind not in ("extract", "load"):
+            raise ApiError("type must be 'extract' or 'load'")
+        conn = self._connector(one("connection"))
+        tables: list[str] = []
+        try:
+            if kind == "extract":
+                tables = extract_tables(conn)
+            if kind == "extract" and table:       # the actual rows of one extracted table
+                columns, rows = table_rows(conn, table)
+                when, state = "_extracted_at", "_extract_status"
+                rows = [r for r in rows if not status or (r.get(state) == "failed") == (status == "failed")]
+            else:
+                columns, rows = report_rows(conn, kind)
+                when, state = ("extracted_at" if kind == "extract" else "run_at"), "status"
+                if status in ("ok", "failed"):
+                    rows = [r for r in rows if r.get(state) == status]
+        except (ConnectorError, ConfigError) as exc:
+            raise ApiError(str(exc), 400) from None
+        finally:
+            conn.close()
+        if mode in ("live", "dry run"):
+            rows = [r for r in rows if r.get("type") == mode]
+        if date_from:
+            rows = [r for r in rows if r[when][:10] >= date_from]
+        if date_to:
+            rows = [r for r in rows if r[when][:10] <= date_to]
+        if text:
+            rows = [r for r in rows if text in " ".join(str(v) for v in r.values()).lower()]
+        if not (kind == "extract" and table):
+            rows.sort(key=lambda r: r[when], reverse=True)
+        picked = {k for k in q.get("pick", []) if k}          # only these rows (the ticked checkboxes), if any
+        if picked:
+            rows = [r for r in rows if _report_key(kind, r, table) in picked]
+        total = len(rows)
+        if limit:
+            rows = rows[:limit]
+        return {"type": kind, "table": table, "tables": tables, "columns": columns, "rows": rows, "total": total}
+
     @staticmethod
     def _summary(run_dir: Path) -> Optional[dict]:
         try:
@@ -463,9 +510,16 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/jobs", lambda m, q, b: app.start_job(b)),
         R("GET", r"/api/jobs/([a-f0-9]+)", lambda m, q, b: app.get_job(m[0], int((q.get("from") or ["0"])[0]))),
         R("GET", r"/api/jobs", lambda m, q, b: {"current": (app.jobs.current().snapshot() if app.jobs.current() else None)}),
+        R("GET", r"/api/report", lambda m, q, b: app.report(q)),
         R("GET", r"/api/runs", lambda m, q, b: app.runs()),
         R("GET", r"/api/runs/([^/]+)", lambda m, q, b: app.run_detail(m[0])),
     ]
+
+
+def _report_key(kind: str, row: dict, table: str = "") -> str:
+    if kind == "extract":
+        return f"{row.get('_row_id', '')}|{row.get('_extracted_at', '')}" if table else row["table"]
+    return f"{row['run_id']}|{row['object']}"
 
 
 def _parse_text(body: dict) -> dict:
@@ -524,6 +578,8 @@ def make_handler(app: App, port: int):
                 if method == "GET" and path in ("/logo.svg", "/logo-mark.svg", "/logo.png"):
                     ctype = "image/png" if path.endswith(".png") else "image/svg+xml"
                     return self._send(200, (STATIC / path.lstrip("/")).read_bytes(), ctype)
+                if method == "GET" and path == "/api/report/download":
+                    return self._serve_report(query)
                 if method == "GET" and (m := re.match(r"^/api/runs/([^/]+)/zip$", path)):
                     return self._serve_zip(m.group(1))
                 if method == "GET" and (m := re.match(r"^/api/runs/([^/]+)/file$", path)):
@@ -553,6 +609,24 @@ def make_handler(app: App, port: int):
             except Exception as exc:  # last resort - keep the server alive and tell the UI
                 log.exception("unhandled error on %s %s", method, path)
                 self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+        def _serve_report(self, query: dict) -> None:
+            from ..xlsx import write_xlsx
+            rep = app.report(query)
+            fmt = ((query.get("format") or ["csv"])[0]).lower()
+            cols, data = rep["columns"], [[r[c] for c in rep["columns"]] for r in rep["rows"]]
+            name = re.sub(r"[^A-Za-z0-9._-]+", "_", ((query.get("filename") or [""])[0])).strip("._")[:100] or f"{rep['type']}-report"
+            if fmt == "xlsx":
+                return self._send(200, write_xlsx(cols, data, f"{rep['type'].title()} report"),
+                                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                  {"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+            import csv as _csv
+            buf = io.StringIO()
+            w = _csv.writer(buf)
+            w.writerow(cols)
+            w.writerows(data)
+            self._send(200, ("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8",
+                       {"Content-Disposition": f'attachment; filename="{name}.csv"'})
 
         def _serve_zip(self, run_id: str) -> None:
             run_dir = app.run_dir(run_id)

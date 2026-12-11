@@ -210,11 +210,12 @@ def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str
 
 TABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 EXTRACT_MARK = "_extracted_at"      # marks a table this tool created, so "replace" never drops anything else
+ROW_ID, EXTRACT_STATUS, EXTRACT_ERROR = "_row_id", "_extract_status", "_extract_error"   # per-row audit columns
 
 
 def column_names(headers: list[str]) -> list[str]:
     """Database-safe, unique, lower-case column names for the source columns (order preserved)."""
-    used, out = {EXTRACT_MARK}, []
+    used, out = {EXTRACT_MARK, ROW_ID, EXTRACT_STATUS, EXTRACT_ERROR}, []
     for h in headers:
         name = re.sub(r"[^a-z0-9_]", "_", str(h).strip().lower()) or "col"
         if name[0].isdigit():
@@ -234,7 +235,8 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
 
     mode "replace": drop and re-create the table - only if this tool created it earlier.
     mode "append" : add rows to the table, creating it or adding missing columns as needed.
-    All columns are TEXT (exactly what the source returned) plus ``_extracted_at``.
+    All columns are TEXT (exactly what the source returned) plus audit columns: ``_row_id`` (row number in the
+    source), ``_extract_status`` (success / failed), ``_extract_error`` (why a row failed) and ``_extracted_at``.
     """
     sql = _sql_connector(conn)
     if not TABLE_NAME.match(table or ""):
@@ -260,19 +262,21 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
             db.exec_driver_sql(f"DROP TABLE {quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}")
         log.info("Dropped previous extract table %s", table)
 
-    cols = names + [EXTRACT_MARK]
+    cols = [ROW_ID, EXTRACT_STATUS] + names + [EXTRACT_ERROR, EXTRACT_MARK]
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    started, total, batch = time.time(), 0, []
+    started, total, failed, batch = time.time(), 0, 0, []
     log.info("Extracting %d column(s) from %s into %s.%s (%s)", len(names), getattr(reader, "label", reader.name),
              conn.name, table, "replace" if mode == "replace" else "append")
     if not exists or mode == "replace":   # create the table up front so an empty source still yields a table
         meta = sa.MetaData()
         sa.Table(table, meta, *[sa.Column(c, sa.Text) for c in cols], schema=sql.schema)
         meta.create_all(sql.engine)
-    for _row_no, row, parse_error in reader.rows():
-        if parse_error:
+    for row_no, row, parse_error in reader.rows():
+        if parse_error:      # keep the bad row visible instead of silently dropping it
+            batch.append({ROW_ID: row_no, EXTRACT_STATUS: "failed", EXTRACT_ERROR: parse_error, EXTRACT_MARK: stamp})
+            failed += 1
             continue
-        batch.append({**{n: row.get(k) for k, n in pairs}, EXTRACT_MARK: stamp})
+        batch.append({ROW_ID: row_no, EXTRACT_STATUS: "success", **{n: row.get(k) for k, n in pairs}, EXTRACT_MARK: stamp})
         total += 1
         if len(batch) >= batch_size:
             write_rows(sql, table, cols, batch)
@@ -283,8 +287,9 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
     if batch:
         write_rows(sql, table, cols, batch)
     seconds = round(time.time() - started, 1)
-    log.info("Done: %d row(s) written to %s.%s in %.1fs", total, conn.name, table, seconds)
-    return {"table": table, "rows": total, "columns": names, "seconds": seconds, "mode": mode}
+    log.info("Done: %d row(s) written to %s.%s in %.1fs%s", total, conn.name, table, seconds,
+             f" ({failed} row(s) could not be read and are marked failed)" if failed else "")
+    return {"table": table, "rows": total, "failed": failed, "columns": names, "seconds": seconds, "mode": mode}
 
 
 # --------------------------------------------------------------------------- transform (visual rules -> load table)
@@ -416,3 +421,88 @@ def transform_to_table(settings, hub, obj, conn, table: str, *, limit: Optional[
     log.info("Done: %d ready, %d rejected, %d duplicate(s), %d filtered in %.1fs -> %s",
              counts["ready"], counts["rejected"], counts["duplicates"], counts["filtered_out"], seconds, table)
     return {"table": table, "rejects_table": rejects, "columns": cols[:-1], "seconds": seconds, **counts}
+
+
+# --------------------------------------------------------------------------- reports (read from the staging tables)
+
+def report_rows(conn, kind: str) -> tuple[list[str], list[dict]]:
+    """Extract report: every table an extract created.  Load report: one row per run found in the
+    ``*_load_ready`` / ``*_load_success`` / ``*_load_errors`` result tables."""
+    sql = _sql_connector(conn)
+    sa = _sa()
+    insp = sa.inspect(sql.engine)
+    quote = sql.engine.dialect.identifier_preparer.quote
+    tables = insp.get_table_names(schema=sql.schema)
+
+    def q(t: str) -> str:
+        return f"{quote(sql.schema) + '.' if sql.schema else ''}{quote(t)}"
+
+    def fetch(stmt: str) -> list:
+        with sql.engine.connect() as db:
+            return [tuple(r) for r in db.exec_driver_sql(stmt).fetchall()]
+
+    if kind == "extract":
+        out = []
+        for t in sorted(tables):
+            cols = [c["name"] for c in insp.get_columns(t, schema=sql.schema)]
+            if EXTRACT_MARK not in cols:
+                continue
+            n, first, last = fetch(f'SELECT COUNT(*), MIN({quote(EXTRACT_MARK)}), MAX({quote(EXTRACT_MARK)}) FROM {q(t)}')[0]
+            row = {"extracted_at": (last or "")[:19].replace("T", " "), "table": t, "rows": n}
+            if EXTRACT_STATUS in cols:
+                bad = fetch(f'SELECT COUNT(*) FROM {q(t)} WHERE {quote(EXTRACT_STATUS)} = \'failed\'')[0][0]
+                row.update({"success": n - bad, "failed": bad, "status": "failed" if bad else "ok"})
+            else:
+                row.update({"success": n, "failed": 0, "status": "ok"})
+            row["columns"] = len(cols) - 1
+            out.append(row)
+        return ["extracted_at", "table", "rows", "success", "failed", "status", "columns"], out
+
+    runs: dict[tuple[str, str], dict] = {}
+    for suffix, field in (("_load_ready", "sent"), ("_load_success", "loaded"), ("_load_errors", "failed")):
+        for t in tables:
+            if not t.endswith(suffix):
+                continue
+            if "_run_id" not in {c["name"] for c in insp.get_columns(t, schema=sql.schema)}:
+                continue
+            base = t[: -len(suffix)]
+            for run_id, n in fetch(f'SELECT {quote("_run_id")}, COUNT(*) FROM {q(t)} GROUP BY {quote("_run_id")}'):
+                row = runs.setdefault((base, str(run_id)), {"sent": 0, "loaded": 0, "failed": 0})
+                row[field] = n
+    out = []
+    for (base, run_id), v in runs.items():
+        m = re.match(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", run_id)
+        out.append({"run_at": f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}" if m else "", "run_id": run_id,
+                    "type": "dry run" if run_id.endswith("_dryrun") else "live", "object": base, **v,
+                    "status": "failed" if v["failed"] else "ok"})
+    return ["run_at", "run_id", "type", "object", "sent", "loaded", "failed", "status"], out
+
+
+def extract_tables(conn) -> list[str]:
+    """Names of the tables an extract created (the ones carrying the ``_extracted_at`` marker)."""
+    sql = _sql_connector(conn)
+    insp = _sa().inspect(sql.engine)
+    return sorted(t for t in insp.get_table_names(schema=sql.schema)
+                  if EXTRACT_MARK in {c["name"] for c in insp.get_columns(t, schema=sql.schema)})
+
+
+def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], list[dict]]:
+    """The actual rows of one extracted table (audit columns first, then the data)."""
+    sql = _sql_connector(conn)
+    if table not in extract_tables(conn):
+        raise ConnectorError(f"'{table}' is not a table created by an extract")
+    sa = _sa()
+    quote = sql.engine.dialect.identifier_preparer.quote
+    have = [c["name"] for c in sa.inspect(sql.engine).get_columns(table, schema=sql.schema)]
+    tail = [c for c in (EXTRACT_ERROR, EXTRACT_MARK) if c in have]
+    middle = [c for c in have if c not in (ROW_ID, EXTRACT_STATUS) and c not in tail]
+    with sql.engine.connect() as db:
+        res = db.exec_driver_sql(f"SELECT {', '.join(quote(c) for c in have)} FROM "
+                                 f"{quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}")
+        data = [dict(zip(have, ("" if v is None else str(v) for v in r))) for r in res.fetchmany(max_rows)]
+    for n, r in enumerate(data, 1):      # tables extracted before the audit columns existed: derive them
+        r.setdefault(ROW_ID, str(n))
+        r.setdefault(EXTRACT_STATUS, "success")
+        r.setdefault(EXTRACT_ERROR, "")
+    order = [ROW_ID, EXTRACT_STATUS] + middle + [EXTRACT_ERROR] + ([EXTRACT_MARK] if EXTRACT_MARK in have else [])
+    return order, data

@@ -348,7 +348,7 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 .canvas-foot{display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--line);font-size:13px}
 .ctiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 .ctile{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink);transition:.15s}
-.ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile .cap{margin-left:auto;font-size:9.5px;font-weight:700;letter-spacing:.06em}
+.ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile>div{flex:1;min-width:0} .ctile b,.ctile>div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ctile .cap{margin-left:auto;flex:none;white-space:nowrap;font-size:9.5px;font-weight:700;letter-spacing:.06em}
 </style>
 </head>
 <body>
@@ -467,7 +467,7 @@ async function refresh() { S.state = await api("GET", "/api/state"); $("#ver").t
 const routes = [
   [/^\/?$/, viewHome], [/^\/connections$/, viewConnections], [/^\/mappings$/, viewMappings],
   [/^\/mapping\/new$/, () => viewMappingEditor(null)], [/^\/mapping\/(.+)$/, (m) => viewMappingEditor(decodeURIComponent(m[1]))],
-  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m) => viewRunDetail(decodeURIComponent(m[1]))],
+  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
 ];
 const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates"};
 function crumb(path) {
@@ -545,7 +545,7 @@ async function viewHome(_, main) {
       h("span", {}, "Last run ", h("b", {}, last.id), ` · ${fmt(last.loaded)} loaded`), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(last.id)}, "Results →")]
       : [h("span", {class: "hint", style: "margin:0"}, "No runs yet. Results appear here after the first load."), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results"}, "Results →")]);
 
-  const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0"}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
+  const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0", title: cn.name}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
     h("span", {class: "cap"}, (cn.kinds || []).map(k => k === "source" ? "SRC" : "TGT").join(" · ")));
 
   main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Pipeline"),
@@ -2328,6 +2328,7 @@ function statsTable(stats) {
 async function viewResults(_, main) {
   const r = await api("GET", "/api/runs");
   main.append(pipelineBar("results"), h("h2", {}, "Results"), h("p", {class: "sub"}, `Every run is saved in ${S.state.output_dir} with its files, so you can review and download them any time.`));
+  main.append(reportCard());
   if (!r.runs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📊"), h("b", {}, "No runs yet"), h("p", {}, "Results of every dry run and live load will show up here."), h("a", {class: "btn primary", href: "#/run"}, "Go to Run")));
   let kind = "all";
   const box = searchBox(main, "tbody tr", (tr) => kind === "all" || tr.dataset.kind === kind);
@@ -2339,6 +2340,102 @@ async function viewResults(_, main) {
       h("td", {}, run.objects.join(", ")), h("td", {class: "num"}, run.loaded), h("td", {class: "num"}, run.failed ? h("span", {class: "badge warn"}, run.failed) : 0),
       h("td", {}, h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(run.id)}, "Open"),
         h("a", {class: "btn sm", style: "margin-left:6px", href: `/api/runs/${encodeURIComponent(run.id)}/zip`}, "ZIP"))))))));
+}
+/* Date range picker: one button, a popover with presets and a two-click calendar */
+function dateRange(onChange) {
+  const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const fromIso = (t) => { const [y, m, d] = t.split("-").map(Number); return new Date(y, m - 1, d); };
+  const fmt = (t) => fromIso(t).toLocaleDateString(undefined, {day: "numeric", month: "short", year: "numeric"});
+  const R = {from: "", to: "", label: "All time"}; let pick = null, view = new Date(); view.setDate(1);
+  const label = h("span", {}, "All time");
+  const btn = h("button", {type: "button", class: "dr-btn"}, h("span", {class: "dr-ic"}, "📅"), label, h("span", {class: "dr-car"}, "▾"));
+  const pop = h("div", {class: "dr-pop"}); pop.style.display = "none";
+  const wrap = h("div", {class: "dr"}, btn, pop);
+  const set = (f, t, name) => { R.from = f; R.to = t; label.textContent = name || (f && t ? (f === t ? fmt(f) : `${fmt(f)} – ${fmt(t)}`) : f ? "From " + fmt(f) : t ? "Until " + fmt(t) : "All time"); pick = null; onChange(); };
+  const ago = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return iso(d); };
+  const presets = [["Today", () => set(ago(0), ago(0), "Today")], ["Yesterday", () => set(ago(1), ago(1), "Yesterday")], ["Last 7 days", () => set(ago(6), ago(0), "Last 7 days")],
+    ["Last 30 days", () => set(ago(29), ago(0), "Last 30 days")], ["This month", () => { const d = new Date(); set(iso(new Date(d.getFullYear(), d.getMonth(), 1)), ago(0), "This month"); }], ["All time", () => set("", "", "All time")]];
+  function draw() {
+    const y = view.getFullYear(), m = view.getMonth(), first = new Date(y, m, 1), lead = (first.getDay() + 6) % 7, days = new Date(y, m + 1, 0).getDate(), today = iso(new Date());
+    const lo = pick || R.from, hi = pick ? "" : R.to;
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push(h("span", {class: "dr-d off"}));
+    for (let d = 1; d <= days; d++) {
+      const t = iso(new Date(y, m, d)), cls = ["dr-d"];
+      if (t === today) cls.push("today"); if (t === lo || t === hi) cls.push("end"); else if (lo && hi && t > lo && t < hi) cls.push("mid");
+      cells.push(h("button", {type: "button", class: cls.join(" "), onclick: () => {
+        if (!pick) { pick = t; draw(); } else { const a = pick <= t ? pick : t, b = pick <= t ? t : pick; set(a, b); pop.style.display = "none"; draw(); } }}, d));
+    }
+    const nav = (n) => () => { view = new Date(y, m + n, 1); draw(); };
+    pop.replaceChildren(h("div", {class: "dr-pre"}, presets.map(([n, f]) => h("button", {type: "button", onclick: () => { f(); pop.style.display = "none"; draw(); }}, n))),
+      h("div", {class: "dr-cal"}, h("div", {class: "dr-hd"}, h("button", {type: "button", onclick: nav(-1)}, "‹"), h("b", {}, first.toLocaleDateString(undefined, {month: "long", year: "numeric"})), h("button", {type: "button", onclick: nav(1)}, "›")),
+        h("div", {class: "dr-g"}, ["M", "T", "W", "T", "F", "S", "S"].map(x => h("span", {class: "dr-w"}, x)), cells),
+        h("div", {class: "dr-hint"}, pick ? "Now click the end date" : "Click a start date, then an end date")));
+  }
+  pop.addEventListener("click", (e) => e.stopPropagation());   // the calendar redraws on click, which would otherwise look like an outside click
+  btn.onclick = (e) => { e.stopPropagation(); const open = pop.style.display === "none"; pop.style.display = open ? "" : "none"; if (open) draw(); };
+  document.addEventListener("click", (e) => { if (!wrap.isConnected) return; if (!wrap.contains(e.target)) { pop.style.display = "none"; pick = null; } });
+  Object.defineProperty(R, "el", {value: wrap});
+  return R;
+}
+/* Report tool: extract or load report read from the database tables, filtered, viewable and downloadable as Excel or CSV */
+function reportCard() {
+  const dbs = S.state.connections.filter(c => c.type === "sql");
+  const saved = sessionStorage.getItem("sigcom-db-conn");
+  const conn = h("select", {}, dbs.map(c => h("option", {value: c.name, selected: c.name === saved}, c.name)));
+  const type = h("select", {}, h("option", {value: "extract"}, "Extract"), h("option", {value: "load"}, "Load"));
+  const rng = dateRange(() => generate());
+  const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Has failures"));
+  const mode = h("select", {}, h("option", {value: ""}, "Live + dry runs"), h("option", {value: "live"}, "Live only"), h("option", {value: "dry run"}, "Dry runs only"));
+  const tableSel = {value: ""}; let known = [];                 // the extracted table named in the search box, if any
+  const tableList = h("datalist", {id: "rpt-tables"});
+  const text = h("input", {placeholder: "Table name or search…", list: "rpt-tables", autocomplete: "off"});
+  const out = h("div", {style: "margin-top:14px"}); let shown = false, total = 0, rows = [], summaryChosen = false;
+  const field = (label, el, extra = "") => h("div", {class: "rpt-f", style: extra}, h("label", {}, label), el);
+  const statusBox = field("Status", status), modeBox = field("Run type", mode);
+  const sync = () => { const load = type.value === "load"; modeBox.style.display = load ? "" : "none";
+    statusBox.style.display = load || tableSel.value ? "" : "none"; if (!load) mode.value = ""; if (!load && !tableSel.value) status.value = "";
+    status.options[1].text = load ? "Succeeded" : "Success"; status.options[2].text = load ? "Has failures" : "Failed"; };
+  type.onchange = () => { summaryChosen = false; tableSel.value = ""; text.value = ""; status.value = ""; sync(); generate(); };
+  const fromText = () => { const v = text.value.trim().toLowerCase(); tableSel.value = type.value === "extract" ? (known.find(t => t.toLowerCase() === v) || "") : ""; };
+  text.addEventListener("input", () => { if (type.value !== "extract") return; const was = tableSel.value; summaryChosen = !text.value.trim(); fromText(); if (was !== tableSel.value) status.value = ""; sync(); });
+  sync();
+  const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const qs = (extra = {}) => { const u = new URLSearchParams({connection: conn.value, type: type.value, from: rng.from, to: rng.to, status: status.value, mode: mode.value, text: tableSel.value ? "" : text.value, table: type.value === "extract" ? tableSel.value : "", ...extra}); return u; };
+  async function generate() {
+    if (!conn.value) return out.replaceChildren(h("div", {class: "note warn"}, "Add a database connection first - reports are read from your staging database."));
+    out.replaceChildren(h("span", {class: "hint"}, "Loading…"));
+    let data;
+    try { data = await api("GET", "/api/report?" + qs({limit: 500})); } catch (e) { return out.replaceChildren(h("div", {class: "note err"}, e.message)); }
+    shown = true; total = data.total; rows = data.rows;
+    if (type.value === "extract") {
+      known = data.tables; tableList.replaceChildren(...known.map(t => h("option", {value: t}))); fromText(); sync();
+      // open straight on the actual data of the most recent extract; clear the box to go back to the summary
+      if (!tableSel.value && !summaryChosen && !text.value.trim() && data.rows.length && data.rows[0].table) { text.value = data.rows[0].table; fromText(); sync(); return generate(); } }
+     draw(data.columns);
+  }
+  function draw(columns) {
+    paintFile();
+    if (!rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "extract" ? "No extracted tables match these filters." : "No load results match. Loads only appear here when “Also write results to database” was on for the run."));
+    out.replaceChildren(h("div", {class: "scroll", style: "max-height:42vh"}, h("table", {}, h("thead", {}, h("tr", {}, columns.map(c => h("th", {}, c.replace(/_/g, " ").trim())))),
+      h("tbody", {}, rows.map(r => h("tr", {},
+        columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : "", title: typeof r[c] === "string" && r[c].length > 30 ? r[c] : null}, c === "status" || c === "_extract_status" ? h("span", {class: "badge " + (r[c] === "ok" || r[c] === "success" ? "ok" : "warn")}, r[c]) : (r[c] ?? "")))))))),
+      total > rows.length ? h("p", {class: "hint"}, `Showing the first ${rows.length} of ${total} rows. Excel and CSV downloads include all ${total}.`) : null);
+  }
+  let timer; const auto = (el, ev = "change") => el.addEventListener(ev, () => { clearTimeout(timer); timer = setTimeout(generate, ev === "input" ? 300 : 0); });
+  [conn, status, mode].forEach(el => auto(el)); auto(text, "input");
+  const fileBase = () => [type.value + "-report", type.value === "extract" ? tableSel.value : "", conn.value, rng.from && rng.to ? (rng.from === rng.to ? rng.from : `${rng.from}_to_${rng.to}`) : rng.from ? "from_" + rng.from : rng.to ? "until_" + rng.to : iso(new Date())].filter(Boolean).join("_").replace(/[^A-Za-z0-9._-]+/g, "_");
+  const fileNote = h("span", {class: "hint", style: "margin:0;font-size:12px"});
+  const paintFile = () => { fileNote.textContent = `File: ${fileBase()}.xlsx / .csv · ${total} row(s)`; };
+  const dl = (label, fmt) => h("button", {type: "button", title: "Downloads " + fileBase() + "." + fmt, onclick: () => { location.href = "/api/report/download?" + qs({format: fmt, filename: fileBase()}); }}, label);
+  const card = h("div", {class: "card rpt", style: "margin-bottom:14px"},
+    h("style", {}, `.rpt-g{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}.rpt-f{display:flex;flex-direction:column;gap:4px}.rpt-f label{margin:0;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mute)}.rpt-f input,.rpt-f select{box-sizing:border-box;height:34px;padding:0 10px;font-size:13px;width:auto;min-width:0}.rpt-f select{min-width:96px}.rpt-f input[type=date]{width:148px;color-scheme:dark;font-family:inherit;cursor:pointer}.rpt-f input[type=date]::-webkit-calendar-picker-indicator{cursor:pointer;opacity:.75}.rpt-f input[type=text],.rpt-f input:not([type]){width:250px}.rpt .scroll{color-scheme:dark}.rpt td,.rpt th{white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis}.rpt td{padding-top:7px;padding-bottom:7px}.dr{position:relative}.dr-btn{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;min-width:190px;font-size:13px;font-weight:500}.dr-btn .dr-car{margin-left:auto;opacity:.6}.dr-pop{position:absolute;z-index:30;top:40px;left:0;display:flex;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden}.dr-pre{display:flex;flex-direction:column;padding:8px;border-right:1px solid var(--line);min-width:120px}.dr-pre button{background:none;border:0;text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;box-shadow:none}.dr-pre button:hover{background:var(--accent);color:#fff}.dr-cal{padding:12px 14px;width:244px}.dr-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.dr-hd button{width:28px;height:28px;padding:0;border-radius:8px}.dr-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}.dr-w{text-align:center;font-size:11px;color:var(--mute);padding:4px 0}.dr-d{height:30px;padding:0;border:0;background:none;border-radius:8px;font-size:12.5px;box-shadow:none;text-align:center}button.dr-d:hover{background:var(--line)}.dr-d.today{outline:1px solid var(--accent)}.dr-d.mid{background:rgba(77,163,255,.22);border-radius:0}.dr-d.end{background:var(--accent);color:#fff}.dr-hint{margin-top:8px;font-size:11.5px;color:var(--mute);text-align:center}.rpt-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}.rpt-bar .grow{flex:1}`),
+    h("h3", {style: "margin:0 0 12px"}, "Reports"),
+    h("div", {class: "rpt-g"}, field("Database", conn), field("Report", type), field("Search / table", h("div", {}, text, tableList)), field("Date range", rng.el), statusBox, modeBox),
+    h("div", {class: "rpt-bar"}, h("span", {class: "grow"}), fileNote,
+      dl("⬇ Excel (.xlsx)", "xlsx"), dl("⬇ CSV", "csv")), out);
+  generate();
+  return card;
 }
 async function viewRunDetail(id, main) {
   const r = await api("GET", `/api/runs/${encodeURIComponent(id)}`);
