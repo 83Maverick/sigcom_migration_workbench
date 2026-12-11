@@ -73,6 +73,18 @@ The pipeline works with two tables: the **Extract table** (`stg_*`, raw source v
 4. **Results** - on the Load page (or Batch Run) choose *Also write results to database* (or set `run.results_connection` in `sigcom.yaml`, optional `run.results_prefix`). Each run appends to
    `<mapping>_load_ready` (what was sent), `<mapping>_load_success` (source id -> target id) and `<mapping>_load_errors` (stage, row, error type/field/message), tagged with `_run_id`.
 
+**Per-row status columns.** Every Extract table also gets `_row_id` (row number in the source), `_extract_status`
+(`success` / `failed`), `_extract_error` and `_extracted_at`; a source row that cannot be read is kept and marked
+`failed` instead of being dropped. After a **live** load, the outcome of each row is written back to the Load table
+it was read from (matched on the source key): `_load_status` (`success` / `failed`), `_target_id`, `_load_error`,
+`_load_run_id` and `_loaded_at`. Dry runs write nothing back.
+
+**Results reports** (UI: *Results -> Report*). Pick *Extract*, *Load* or *Activity*, then filter by database, date
+range, status, run type and search, and download the current view as **Excel (.xlsx)** or **CSV**. *Extract* opens on
+the actual rows of the most recent extract table (type another table name in the search box, or clear it for a summary
+of all extract tables); *Load* has one row per run and object, read from the `_load_ready/_success/_errors` tables;
+*Activity* is the audit trail of who signed in and who ran what.
+
 Extract, Transform and Load each show whether their table exists and offer **Delete table** (and **Create empty table** on Transform) so a table can be reset and recreated at any time.
 
 **Naming convention** (the Extract and Load pages suggest these automatically; you can edit them):
