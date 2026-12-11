@@ -1,0 +1,4 @@
+﻿# Add your source and target connections in the web UI (python -m sigcom serve).
+connections: {}
+run:
+  date_input_formats: ["%Y-%m-%d", "%m/%d/%Y", "%d-%b-%Y"]

@@ -1,0 +1,165 @@
+"""Connector interfaces.
+
+A *connector* is a configured connection to one system (a CSV folder, a SQL database,
+a CRM, a generic REST API ...). A connector can act as a **source**
+(read rows) and/or a **target** (write records). The pipeline only talks to these
+interfaces, so supporting a new system means adding one class and ``@register_connector``.
+
+Canonical write result (one per input record, same order) - every target returns this shape:
+
+    {"responseStatus": "SUCCESS" | "WARNING" | "FAILURE",
+     "data":   {"id": "<target record id>"},
+     "errors": [{"type": "...", "message": "...", "field": "..."}]}
+"""
+from __future__ import annotations
+
+from typing import Any, Iterator, Optional
+
+from ..errors import ConfigError, ConnectorError
+
+# --------------------------------------------------------------------------- param schema
+
+
+def param(name: str, label: str, type: str = "text", required: bool = False, default: Any = None,
+          help: str = "", options: Optional[list] = None) -> dict:
+    """One connection setting. type: text | password | number | bool | select | textarea.
+    The web UI renders its connection form from these definitions."""
+    return {"name": name, "label": label, "type": type, "required": required,
+            "default": default, "help": help, "options": options or []}
+
+
+def as_bool(value: Any) -> bool:
+    return value if isinstance(value, bool) else str(value).strip().lower() in {"true", "1", "yes"}
+
+
+# --------------------------------------------------------------------------- readers
+
+
+class SourceReader:
+    """One readable object (table, file, endpoint, query) of a source connector."""
+
+    headers: list[str]
+    normalize_ids: bool = False  # True only for sources whose keys need ID normalisation (see ids.py)
+
+    @property
+    def lower_headers(self) -> set[str]:
+        return {h.lower() for h in self.headers}
+
+    def rows(self) -> Iterator[tuple[int, dict, Optional[str]]]:
+        """Yield (row_number, row_with_lowercase_keys_and_string_values, parse_error)."""
+        raise NotImplementedError
+
+    def original_row(self, row: dict) -> dict:
+        """Map a lower-cased row back to the source's original column names."""
+        return {h: row.get(h.lower()) for h in self.headers}
+
+    @property
+    def name(self) -> str:
+        return getattr(self, "label", "source")
+
+
+# --------------------------------------------------------------------------- connectors
+
+
+class Connector:
+    type: str = ""
+    label: str = ""
+    description: str = ""
+    kinds: tuple[str, ...] = ()        # subset of ("source", "target")
+    params: list[dict] = []
+
+    def __init__(self, name: str, config: dict):
+        self.name = name
+        self.config = self.apply_defaults(config or {})
+        self.check_config()
+
+    @classmethod
+    def apply_defaults(cls, config: dict) -> dict:
+        merged = {p["name"]: p["default"] for p in cls.params if p["default"] is not None}
+        merged.update({k: v for k, v in config.items() if v is not None})
+        return merged
+
+    def check_config(self) -> None:
+        missing = [p["label"] for p in self.params
+                   if p["required"] and self.config.get(p["name"]) in (None, "")]
+        if missing:
+            raise ConfigError(f"connection '{self.name}' ({self.type}): missing {', '.join(missing)}")
+
+    def get(self, key: str, default: Any = None) -> Any:
+        value = self.config.get(key, default)
+        return default if value in (None, "") else value
+
+    # -- discovery / health (used by the UI and `sigcom.py connections`)
+    def test(self) -> str:
+        """Verify connectivity and credentials. Return a short status message or raise."""
+        raise NotImplementedError
+
+    def list_objects(self) -> list[str]:
+        """Names of tables / files / endpoints that can be read or written."""
+        return []
+
+    def describe_object(self, object_name: str) -> list[dict]:
+        """Fields of an object: [{name, type, required, label}]. Empty when unknown."""
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+class SourceConnector(Connector):
+    def open(self, object_name: str) -> SourceReader:
+        raise NotImplementedError
+
+
+class TargetConnector(Connector):
+    max_batch_size: int = 500
+    operations: tuple[str, ...] = ("create", "upsert", "update")
+    readback_fields: tuple[str, ...] = ()    # extra columns for the target success report
+    system_fields: frozenset = frozenset()   # server-managed fields ignored by "unmapped required"
+    default_id_field: str = "id"
+
+    def __init__(self, name: str, config: dict):
+        super().__init__(name, config)
+        self.calls_made = 0
+
+    def authenticate(self) -> None:
+        """Fail fast on bad credentials. Default: run the connection test."""
+        self.test()
+
+    def write_records(self, object_name: str, records: list[dict], operation: str,
+                      id_param: Optional[str] = None) -> list[dict]:
+        raise NotImplementedError
+
+    # -- optional capabilities (return empty / raise NotImplementedError when unsupported)
+    def get_record(self, object_name: str, record_id: str) -> dict:
+        raise NotImplementedError(f"{self.type} connector cannot read records back")
+
+    def count_records(self, object_name: str) -> Optional[int]:
+        return None
+
+    def get_object_metadata(self, object_name: str) -> dict:
+        """{"fields": [{name, type, required, editable, unique, max_length, picklist}]}"""
+        return {}
+
+    def get_picklist_values(self, picklist_name: str) -> list[str]:
+        return []
+
+    def describe_object(self, object_name: str) -> list[dict]:
+        fields = self.get_object_metadata(object_name).get("fields", [])
+        return [{"name": f.get("name"), "type": f.get("type", ""), "required": bool(f.get("required")),
+                 "label": f.get("label", "")} for f in fields if f.get("name")]
+
+    @property
+    def supports_readback(self) -> bool:
+        return type(self).get_record is not TargetConnector.get_record
+
+
+def failure(message: str, kind: str = "ERROR", field: Optional[str] = None) -> dict:
+    err = {"type": kind, "message": message}
+    if field:
+        err["field"] = field
+    return {"responseStatus": "FAILURE", "errors": [err]}
+
+
+__all__ = ["Connector", "SourceConnector", "TargetConnector", "SourceReader", "param", "as_bool",
+           "failure", "ConnectorError", "ConfigError"]

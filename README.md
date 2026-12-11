@@ -1,0 +1,386 @@
+﻿# Sigcom Migration Workbench
+
+A configurable, config-driven migration workbench that moves data between **any source and any target
+system**: CSV exports, SQL databases, Salesforce, Veeva Vault and any REST/JSON CRM. Connect two
+systems, map the fields (with automatic matching), rehearse with a dry run, then load - from a
+web UI or the command line.
+
+Connections and field mappings live in YAML, so analysts can adjust them without touching Python.
+
+```bash
+pip install -r requirements.txt
+python -m sigcom serve          # opens http://localhost:8765
+```
+
+## Deploying
+
+See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration, running as a service, the authenticating reverse proxy that is mandatory (the UI has no login), a Docker option, the go-live checklist and troubleshooting.
+
+## Connectors
+
+| Connector | Source | Target | Notes |
+|---|:-:|:-:|---|
+| **CSV files** | yes | yes | Folder of CSVs (exports, spreadsheets). Target mode writes CSV files and supports upsert/update in place. |
+| **SQL database** | yes | yes | Anything SQLAlchemy supports: PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, SQLite. Source = table, view or any `SELECT`. Target = insert / upsert / update into an existing table (or auto-create). |
+| **Salesforce** | yes | yes | REST API. Source reads an sObject or any SOQL query (relationship columns such as `RecordType.Name` work). Target uses sObject Collections (200/call) for create, update and external-ID upsert. Auth: access token, or OAuth client credentials / password flow. |
+| **Veeva Vault** | yes | yes | Source reads an object or any VQL `SELECT` (paged). Target: bulk object create / upsert (`idParam`) / update in 500-record batches, Record Migration Mode, No-Triggers, API access token or username/password, burst-limit throttling, metadata + picklist validation. |
+| **Generic REST API** | yes | yes | Any JSON API (HubSpot, Dynamics 365, Zoho, Pipedrive ...). You describe base URL, auth, paging (next-URL / page / offset), the records path and how create/update calls look - no code. |
+
+Need another system? Write one class and `@register_connector` it (see
+[Adding a connector](#adding-a-connector)).
+
+Database drivers are separate installs: `psycopg2-binary` (PostgreSQL), `pymysql` (MySQL),
+`pyodbc` (SQL Server), `oracledb` (Oracle). SQLite needs nothing.
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Web UI | Add and test connections, build mappings with **auto-match**, validate / dry-run / run with a live log, browse every run's files |
+| Mapping | One YAML per object: field -> field, multi-column fields, constants, defaults, required flags, validation rules; each mapping can use its own source and target connection |
+| Transforms | 25+ built-ins (picklist/value maps, multi-select, dates, UTC datetimes, numbers, booleans, phone, email, HTML strip, regex, concat, template ...) plus your own via `@register` |
+| Relationships | Source ID -> target ID cross-reference (SQLite) for lookups; **deferred second pass** for self-references such as `Account.ParentId` |
+| Resilience | Re-auth on session expiry, exponential back-off, throttling, no blind retries for non-idempotent creates, circuit breaker, `--resume` |
+| Data quality | Filters, duplicate-key detection, case-insensitive headers (Salesforce sources also get 15 -> 18-char ID normalisation) |
+| Audit | Per run: transformed / rejected CSVs, JSON summary, log, row-count reconciliation, ID cross-reference export, load-ready CSVs, and **target-generated** success + error reports (read back from the target, never rebuilt from the local payload) |
+| Safety | `validate --remote` checks fields, editability, uniqueness and picklist values against the target's metadata; dry runs never write to the target or the real xref; live runs need explicit confirmation |
+
+## The web UI
+
+```bash
+python -m sigcom serve [--port 8765] [--no-browser]
+```
+
+1. **Connections** - pick a type, fill the form, *Save & test*. Secrets (tokens, passwords,
+   database URLs) are written to `.env`; the saved YAML only holds `${VAR}` references.
+2. **Mappings -> New mapping** - choose source connection + object and target connection + object,
+   then **Load fields & auto-match**. Columns are paired by normalised name (`Billing_City` ==
+   `billing_city__c` == `BillingCity`), type-based transforms are suggested, required target
+   fields that need a human decision are listed. Refine in the grid, or switch to raw YAML.
+3. **Run** - *Validate*, *Validate against target*, *Show plan*, *Dry run*, then *Live run*
+   (asks you to type `yes`, names the target systems). The log streams live.
+4. **Results** - every run folder with its summary table; preview or download any output file.
+
+### Database staging (extract -> transform in SQL -> load -> results tables)
+
+Any **SQL database** connection (PostgreSQL, MySQL, SQL Server, Oracle, SQLite) can be the staging area:
+
+The pipeline works with two tables: the **Extract table** (`stg_*`, raw source values) and the **Load table** (`rdy_<target object>`, one column per target field holding the final transformed values).
+
+1. **Extract** (UI: *Extract*) - copy source data into the Extract table.
+2. **Transform** (UI: *Transform*) - build the Load table from the Extract table with **Visual rules** (source column, fixed value or ƒx conversions per target field), with **SQL** (`CREATE TABLE ... AS SELECT`) or with a **stored procedure** (created and called from the page). *Generate from rules* writes the equivalent SQL or procedure, and the page shows whether the script is still in sync with the field rules. Rows failing a rule are written to `<load table>_rejects` with the reason.
+3. **Load** (UI: *Load*) - send the Load table to the target object; its columns already match the target fields.
+4. **Results** - on the Load page (or Batch Run) choose *Also write results to database* (or set `run.results_connection` in `sigcom.yaml`, optional `run.results_prefix`). Each run appends to
+   `<mapping>_load_ready` (what was sent), `<mapping>_load_success` (source id -> target id) and `<mapping>_load_errors` (stage, row, error type/field/message), tagged with `_run_id`.
+
+Extract, Transform and Load each show whether their table exists and offer **Delete table** (and **Create empty table** on Transform) so a table can be reset and recreated at any time.
+
+**Naming convention** (the Extract and Load pages suggest these automatically; you can edit them):
+
+| What | Pattern | Example |
+|---|---|---|
+| Staging table (Extract) | `stg_<system>_<object>` | `stg_sf_account`, `stg_vault_product_v` |
+| Load table (built in Transform) | `rdy_<target object>` | `rdy_account_v` |
+| Load mapping (Load) | `<table>_to_<target object>` | `stg_sf_account_to_account_v` |
+| Result tables | `<mapping>_load_ready` / `_load_success` / `_load_errors` | `stg_sf_account_to_account_v_load_errors` |
+
+### Transform builder (the **ƒx** button on every field row)
+
+Build a field's transform chain without writing YAML, and **test it on a sample value** - the result
+of every step is shown live.
+
+| Step | What it does |
+|---|---|
+| **Date: change format** | Source format -> target format (`DD/MM/YYYY` -> `YYYY-MM-DD`, ...). Presets or any custom `strftime` pattern. |
+| **Date-time: change format / time zone** | Parse a date-time, treat it as a source time zone, convert to a target time zone and format (UTC ISO-8601 by default). |
+| **Split text: take one part** | `Smith, John` split on `,` -> part 2 -> `John`. Counts from the end too; choose what happens when the part is missing. Use two field rows on the same source column to split one column into two target fields. |
+| **Substring** | Cut by character position and length. |
+| **Value list (LOV) mapping** | Reads the **distinct source values** (with row counts) and the **target picklist values**, then lets you map each source value to a target value (auto-match by name, default value, keep, or reject unmapped). |
+| Replace, prefix, suffix, truncate, trim, case, strip HTML ... | Plus any other registered transform as an *Advanced* step. |
+
+### Field Explorer and field-map check
+
+* **Field Explorer** - pick any saved connection and object to see every field's **API name, label,
+  type, length, required, unique, read-only and picklist** flags. Open a source and a target side
+  by side; copy the API names with one click.
+* **Check field map** (Field Mapping step) - compares each mapped field with the **live** field lists
+  of both systems: missing source columns or target fields, read-only targets, type mismatches
+  (e.g. text -> date without a date transform), length overflows, and **required target fields
+  that have no source** (one click adds them).
+
+### Templates (reuse a mapping)
+
+**Save as template** (mapping editor or *Mappings* list) stores the objects, field map,
+transforms and value-list maps under `config/templates/`. Start a new mapping from one with *Start
+from template* (or **Use** on the Templates page); **Export** gives a plain mapping YAML and
+**Import YAML** loads one back. Connections that do not exist on this machine are flagged so you can
+pick your own.
+
+The server listens on `127.0.0.1` only, rejects non-loopback `Host` headers, and requires an
+`X-Sigcom-UI` header on every write. There is **no login**: do not expose it on a network
+(use an SSH tunnel if you must reach it remotely).
+
+## Project layout
+
+```
+sigcom_migration_tool/               # project folder
+├── sigcom/                          # the tool
+│   ├── cli.py / __main__.py         # command line:  python -m sigcom <command>
+│   ├── connectors/                  # csv_files, sql, salesforce, vault, rest + base classes/registry
+│   ├── web/                         # server.py (API), jobs.py (background runs), static/index.html (UI)
+│   ├── config.py                    # settings + mapping loading & validation
+│   ├── hub.py                       # builds connectors, resolves a mapping's source and target
+│   ├── pipeline.py                  # orchestration per object, deferred pass
+│   ├── transformer.py / transforms.py   # row -> target record, transform library
+│   ├── loader.py                    # batching, raw target response capture, circuit breaker
+│   ├── mapping_builder.py           # auto-match + mapping YAML round trip
+│   ├── validation.py                # local + remote pre-flight checks
+│   ├── reports.py / loader_export.py / reporting.py   # target reports, load-ready CSVs, run summary
+│   └── xref.py                      # SQLite source ID -> target ID store
+├── sigcom_cli.py                    # launcher: python sigcom_cli.py serve
+├── config/
+│   ├── sigcom.yaml                  # connections, defaults, paths, run options
+│   ├── connections/                 # connections saved by the UI (one YAML each, no secrets)
+│   └── mappings/                    # one YAML per object (created by the UI)
+├── .env                             # local secrets (gitignored; the UI writes here)
+```
+
+## Setup
+
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                    # optional: the UI fills it in for you
+```
+
+Requires Python 3.9+.
+
+### Connections
+
+The project ships with **no pre-configured systems**. Add your source and target (any type, any
+credentials) on the UI's **Connections** page, or define them by hand under `connections:` in `config/sigcom.yaml`
+(a file in `config/connections/NAME.yaml` overrides a same-named entry). Write secrets as
+`${VAR}` and put the value in `.env`:
+
+```yaml
+connections:
+  legacy_crm:
+    type: sql
+    url: ${LEGACY_CRM_URL}            # postgresql+psycopg2://user:pass@host/db
+  sf_prod:
+    type: salesforce
+    login_url: https://acme.my.salesforce.com
+    client_id: ${SF_CLIENT_ID}
+    client_secret: ${SF_CLIENT_SECRET}
+  veeva_rim:
+    type: veeva_vault
+    dns: ${VAULT_DNS:-myvault.veevavault.com}
+    api_token: ${VAULT_API_TOKEN}     # preferred; username/password is the fallback
+defaults:
+  source: legacy_crm
+  target: veeva_rim
+```
+
+A mapping uses `defaults` unless it sets `source_connection` / `target_connection`, so one
+project can migrate Salesforce -> Vault for one object and a database -> Salesforce for another.
+
+**Veeva Vault authentication:** when `api_token` is set the client sends
+`Authorization: Bearer <token>` and skips login. If Vault rejects the token and a
+username/password is configured it falls back to `POST /api/{v}/auth`; otherwise it stops with a
+clear error. Tokens are single-Vault and expire (up to 90 days) - rotate in `.env`.
+
+## Command line
+
+```bash
+python -m sigcom connections --test veeva_rim   # list / test connections
+python -m sigcom validate                       # 1. mappings, transforms, source columns
+python -m sigcom validate --remote              # 2. compare with the target's metadata & picklists
+python -m sigcom plan                           # 3. confirm load order / dependencies
+python -m sigcom run --dry-run                  # 4. transform only -> review output/<run>/
+python -m sigcom run                            # 5. live load (asks for confirmation)
+python -m sigcom run --resume                   # 6. fix rejects/failures, re-run the rest
+python -m sigcom reconcile                      # 7. source vs xref vs target counts
+python -m sigcom export-xref                    # 8. ID map for downstream loads / sign-off
+python -m sigcom export-loaders                 # 9. load-ready CSVs (also saved automatically)
+python -m sigcom success-report                 # 10. success report, read back from the target
+python -m sigcom error-report                   # 11. error report from the target's own responses
+```
+
+Useful options: `--objects account,contact`, `--yes` (no prompt, for schedulers), `-v` (debug),
+`--settings path/to/prod.yaml` (one settings file per environment).
+
+Exit codes: `0` clean, `1` finished with rejected/failed rows, `2` configuration error,
+`3` aborted (circuit breaker, API error, Ctrl-C).
+
+### Output per run (`output/<run_id>/`)
+
+| File | Contents |
+|---|---|
+| `<obj>_transformed.csv` | Exact payload sent to the target |
+| `<obj>_rejected.csv` | Source rows that failed filters/transforms/validation, with the reason |
+| `<obj>_target_success.csv` | **Target-generated** success report: every accepted record read back from the target |
+| `<obj>_target_errors.csv` | **Target-generated** error report: the target's own error type, field and message |
+| `<obj>_results.json` | Raw target responses (the source for the two reports above) |
+| `<obj>_deferred_*.csv` | Payload and results of the second (self-lookup) pass |
+| `loaders/*.csv` | Load-ready CSVs of everything the target accepted (for bulk-import tools) |
+| `run_summary.json`, `migration.log` | Counts per object (with a balance check) and full log |
+
+Every source row lands in exactly one bucket: *Filtered, Dupes, Rejected, Skipped* or *Ready*,
+and *Ready* splits into *Loaded* or *Failed* - so counts always reconcile. Reports that need a
+read-back (`_target_success.csv`) are skipped for targets that cannot read records back.
+
+> Runs made by older versions keep their old file names (`*_veeva_success.csv`,
+> `*_vault_results.json`). They are still browsable in the UI; re-run to regenerate the new reports.
+
+## Mapping reference
+
+```yaml
+name: contact                    # mapping name (used in lookups and --objects)
+source_connection: legacy_crm    # optional - defaults.source
+source_object: customers         # table / CSV file / endpoint / query
+source_key: cust_id              # unique id column of the source
+target_connection: crm_target    # optional - defaults.target
+target_object: contacts
+operation: create                # create | upsert | update (the target must support it)
+# external_id_field: external_id__v  # required for upsert: target field holding the source key
+load_order: 20                   # lower loads first; parents before children
+batch_size: 250                  # optional override (capped at the target's own limit)
+enabled: true
+filters:
+  - {field: IsDeleted, op: not_in, values: ["true", "1"]}
+fields:
+  - source: AccountId            # string or list of columns
+    target: organization_ref
+    transforms: [trim]           # applied in order
+    default: null                # used when blank after transforms
+    required: true               # blank -> rejected
+    lookup: {object: account, on_missing: error, deferred: false}
+    validate: {max_length: 128, pattern: "...", allowed_values: [...]}
+  - target: status__v
+    constant: active__v
+```
+
+`source_file` is still accepted as an alias of `source_object`. Filter ops: `equals`,
+`not_equals`, `in`, `not_in`, `is_blank`, `not_blank`, `regex`. Source values are always strings
+(a database date becomes ISO text), so the same transforms work on every source.
+
+**Keys:** source keys are only whitespace-trimmed, so a natural key (a hash, a UUID, a 15/18-character
+code) is never rewritten. The Salesforce connector alone converts 15-character record IDs to 18 characters.
+
+### Built-in transforms
+
+| Transform | Example | Notes |
+|---|---|---|
+| `trim`, `collapse_spaces`, `upper`, `lower`, `title` | `[trim, title]` | |
+| `truncate` | `{truncate: 128}` | use `validate.max_length` to reject instead |
+| `prefix`, `suffix` | `{prefix: "SF-"}` | |
+| `replace`, `regex_replace` | `{regex_replace: {pattern: "\\s+", repl: " "}}` | |
+| `strip_html` | | rich-text fields |
+| `null_if`, `default` | `{null_if: ["N/A", "Unknown"]}` | |
+| `concat`, `coalesce`, `template` | `{template: "{FirstName} {LastName}"}` | combine several columns |
+| `sf_id_18` | | 15 -> 18 char Salesforce IDs (available when the Salesforce connector is used) |
+| `boolean` | `{boolean: {true_values: [Y]}}` | checkbox -> true/false |
+| `number`, `integer` | `{number: {decimals: 2, decimal_separator: ","}}` | strips currency/thousands |
+| `date` | `{date: {input_formats: ["%d.%m.%Y"], output_format: "%d/%m/%Y"}}` | -> `YYYY-MM-DD` unless `output_format` is set |
+| `datetime` | `{datetime: {assume_timezone: Europe/Berlin, output_timezone: UTC, output_format: "%Y-%m-%d %H:%M"}}` | -> UTC `YYYY-MM-DDTHH:MM:SS.000Z` by default |
+| `split` | `{split: {delimiter: ",", part: 2}}` | 1-based part, negative counts from the end; `on_missing: null / error / keep` |
+| `substring` | `{substring: {start: 1, length: 3}}` | 1-based start, optional length |
+| `picklist` / `value_map` | `{picklist: {map: {...}, default: other__c}}` | unmapped values reject unless `default`/`passthrough` |
+| `multi_picklist` | `{multi_picklist: {map: {...}}}` | `A;B` -> `a__c,b__c` |
+| `email` | `{email: {on_invalid: "null"}}` | lower-case + validate |
+| `phone` | `{phone: {min_digits: 10, keep_extension: true}}` | |
+
+### More transforms (all available in the ƒx builder)
+
+| Transform | Example | What it does |
+|---|---|---|
+| `pad` | `{pad: {width: 6, char: "0"}}` | Fixed-width values (`42` -> `000042`) |
+| `regex_extract` | `{regex_extract: {pattern: "ORD-(\d+)"}}` | Keep the part of the text inside a pattern group |
+| `keep_only`, `remove_chars` | `{keep_only: {set: digits}}` | Strip everything except / delete listed characters |
+| `ascii_fold`, `slug` | | Remove accents; make a URL-style slug |
+| `mask`, `hash` | `{mask: {keep_last: 4}}` | Hide or pseudonymise sensitive values |
+| `json_get` | `{json_get: {path: "address.city"}}` | Read a value out of JSON text |
+| `math`, `round` | `{math: {op: multiply, by_column: qty, decimals: 2}}` | Arithmetic with a number or another column; rounding |
+| `date_add`, `date_part`, `date_diff` | `{date_diff: {unit: years}}` | Shift a date, take year/month/weekday, or compute an age / a difference between two columns |
+| `now`, `uuid` | `{now: {format: "%Y-%m-%d"}}` | Generators for fields with no source: give the field `constant: ""` (the UI does this for you) |
+| `conditional` | `{conditional: {rules: [{when: {column: country, op: equals, value: DE}, then: Germany}], else: Other}}` | If / then rules on this value or any column; `all` / `any` groups; `then_column` copies another column |
+| `lookup_file` | `{lookup_file: {path: codes.csv, key_column: code, value_column: name}}` | Translate values with a two-column CSV you maintain outside the mapping |
+| `expression` | `{expression: "upper(left(first, 1)) + '. ' + last"}` | A small formula language over column names and `value` |
+
+**Formulas** are evaluated by a restricted interpreter: only column names, the current `value`, arithmetic,
+comparisons, `a if test else b`, string slices and the built-in functions (`upper`, `left`, `substr`, `replace`,
+`num`, `round`, `if_else`, `is_blank`, `coalesce`, `pad_left`, `split_part`, `regex_match`, `col('Odd Name')` ...).
+There is no file, network or attribute access, so a formula cannot run arbitrary code. Column values are text,
+so wrap numbers in `num()`.
+
+### Custom transforms
+
+```python
+# my_transforms.py  (listed in config/sigcom.yaml -> run.custom_transform_modules: [my_transforms])
+from sigcom.transforms import register, TransformError
+
+@register("territory_code", elementwise=True)
+def territory_code(value, arg, ctx):
+    region = ctx["row"].get("billingstate")          # other columns, lower-case names
+    ...
+    return f"{region}-{value}"
+```
+
+Then use `transforms: [territory_code]` in any mapping.
+
+### Adding a connector
+
+```python
+# my_connectors.py  (listed in config/sigcom.yaml -> run.custom_connector_modules)
+from sigcom.connectors import TargetConnector, param, register_connector
+
+@register_connector
+class MyCrm(TargetConnector):
+    type, label, kinds = "my_crm", "My CRM", ("target",)
+    max_batch_size = 100
+    params = [param("base_url", "Base URL", required=True), param("token", "Token", "password")]
+
+    def test(self): ...                                  # raise ConnectorError on failure
+    def write_records(self, object_name, records, operation, id_param=None):
+        # return one result per record, same order:
+        # {"responseStatus": "SUCCESS"|"FAILURE", "data": {"id": "..."}, "errors": [{"type","message","field"}]}
+```
+
+Sources implement `open(object_name)` returning a reader with `headers` and `rows()`. The UI form,
+`connections --test`, auto-match and validation all pick the new connector up automatically
+(optional: `list_objects`, `describe_object`, `get_object_metadata`, `get_record`, `count_records`).
+
+## Recommendations for a mid-level migration
+
+1. **Use upsert with an external ID** on every object (a unique field holding the source key).
+   Re-runs become idempotent and the target can be re-loaded safely.
+2. **Load order**: reference data -> parents -> children -> junction objects -> activities.
+   `plan` shows the order; config validation refuses lookups to objects that load later.
+3. **Export with full relationship columns** when the source is a CSV (18-char IDs, UTF-8,
+   `RecordType.Name`, `Owner.Email`) - or use a SOQL / SQL query as the `source_object` instead.
+4. **Picklists are the #1 failure cause** - build maps with the business, run `validate --remote`,
+   and keep unmapped values rejecting (no `default`) until mapping sign-off.
+5. Do at least two full **mock loads** into a sandbox: dry-run -> load -> reconcile -> fix.
+6. Keep `xref.db` per environment (point `paths.xref_db` at e.g. `output/prod_xref.db`) and back it
+   up; later delta loads and child objects depend on it.
+7. Turn on `no_triggers` (Vault) only if the admin confirms which triggers/actions are safe to skip.
+8. For **delta / cut-over loads**, export only records modified after the full-load extract;
+   upsert updates existing and creates new records.
+9. Documents/attachments (`ContentVersion`, Vault documents) need file-staging APIs and are out of
+   scope for this object loader.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `missing columns used by mapping` | Column names differ from the YAML (case does not matter); for SQL/SOQL check the SELECT list |
+| `no migrated 'account' record for source id ...` | Parent was rejected/failed or not loaded yet - fix the parent, then `run --resume` |
+| `Table or view 'x' not found` | SQL source/target: name must exist in the connection's schema |
+| `Cannot create database engine` | Install the database driver (see Connectors) or check the URL |
+| `... does not support operation 'upsert'` | The target connector cannot upsert - use `create`/`update` or another target |
+| Whole batch fails with duplicate errors | Duplicate external IDs in a batch - the tool de-duplicates source keys; check other unique fields |
+| `INSUFFICIENT_ACCESS` / `OPERATION_NOT_ALLOWED` | Target permissions (Vault: Record Migration permission for migration mode) |
+| `Vault API access token was rejected or has expired` | Generate a new token in Vault (user profile > API tokens), update `VAULT_API_TOKEN` in `.env` |
+| `PARAMETER_REQUIRED` / `INVALID_DATA` | Required target field not mapped or value format wrong - see `*_target_errors.csv` |
+| Circuit breaker aborts | 3 batches in a row failed completely: systemic issue (object name, permissions) |
+| UI shows `Host header` / `403` | Open it as `http://localhost:<port>`; other host names are refused on purpose |

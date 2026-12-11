@@ -1,0 +1,418 @@
+"""Database staging support: run SQL on a SQL connection, and publish run results into database tables.
+
+Typical flow (works with any SQLAlchemy database - PostgreSQL, MySQL, SQL Server, Oracle, SQLite):
+
+1. *Extract*   mapping  source system -> staging table in the database (SQL connection as target).
+2. *Transform* SQL      create tables / run queries / call procedures in the database (``run_sql``).
+3. *Load*      mapping  load-ready table (SQL connection as source) -> target system.
+4. *Results*   after a run, ``publish_results`` writes three tables per mapping into the database:
+
+   ``<mapping>_load_ready``    every record that was sent (or would be sent) to the target
+   ``<mapping>_load_success``  source id -> target id for records the target accepted
+   ``<mapping>_load_errors``   rows rejected locally or by the target, with the error message
+"""
+from __future__ import annotations
+
+import csv
+import logging
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from .connectors.sql import SqlConnector, _sa, _to_text
+from .errors import ConnectorError
+from .reports import SUCCESS_STATUSES, _flat_errors, read_results
+
+log = logging.getLogger(__name__)
+
+MAX_ROWS = 500
+ERROR_COLUMNS = ["_run_id", "_stage", "_row", "_source_id", "_error_type", "_error_field", "_error_message"]
+SUCCESS_COLUMNS = ["_run_id", "_source_id", "target_id", "response_status"]
+
+
+# --------------------------------------------------------------------------- running SQL
+
+def split_statements(script: str) -> list[str]:
+    """Split a script on ';' outside quotes, comments and $$ blocks (so procedures stay in one piece)."""
+    out, buf, i, n = [], [], 0, len(script)
+    while i < n:
+        c = script[i]
+        if c in ("'", '"'):                                   # quoted string / identifier ('' escapes)
+            j = i + 1
+            while j < n:
+                if script[j] == c:
+                    if j + 1 < n and script[j + 1] == c:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            buf.append(script[i:j + 1]); i = j + 1
+        elif script.startswith("--", i):                      # line comment
+            j = script.find("\n", i); j = n if j < 0 else j
+            buf.append(script[i:j]); i = j
+        elif script.startswith("/*", i):                      # block comment
+            j = script.find("*/", i + 2); j = n if j < 0 else j + 2
+            buf.append(script[i:j]); i = j
+        elif c == "$" and (m := re.match(r"\$[A-Za-z_]*\$", script[i:])):   # $$ ... $$ / $tag$ ... $tag$
+            tag = m.group(0)
+            j = script.find(tag, i + len(tag)); j = n if j < 0 else j + len(tag)
+            buf.append(script[i:j]); i = j
+        elif c == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                out.append(stmt)
+            buf, i = [], i + 1
+        else:
+            buf.append(c); i += 1
+    tail = "".join(buf).strip()
+    if tail and re.sub(r"(--[^\n]*|/\*.*?\*/)", "", tail, flags=re.S).strip():
+        out.append(tail)
+    return out
+
+
+def _sql_connector(conn) -> SqlConnector:
+    if not isinstance(conn, SqlConnector):
+        raise ConnectorError(f"'{conn.name}' is a {conn.type} connection; SQL can only run on a SQL database connection")
+    return conn
+
+
+def run_sql(conn, script: str, max_rows: int = MAX_ROWS) -> dict:
+    """Run one or more statements in a single transaction (committed only if all succeed).
+
+    Returns the rows of the last statement that produced any, plus a per-statement log."""
+    sql = _sql_connector(conn)
+    statements = split_statements(script)
+    if not statements:
+        raise ConnectorError("Nothing to run: the SQL is empty")
+    columns: list[str] = []
+    rows: list[list] = []
+    truncated = False
+    steps: list[dict] = []
+    try:
+        with sql.engine.begin() as db:
+            for stmt in statements:
+                res = db.exec_driver_sql(stmt)
+                if res.returns_rows:
+                    columns = [str(k) for k in res.keys()]
+                    fetched = res.fetchmany(max_rows + 1)
+                    truncated = len(fetched) > max_rows
+                    rows = [[_to_text(v) for v in r] for r in fetched[:max_rows]]
+                    steps.append({"statement": stmt[:120], "rows": len(rows)})
+                else:
+                    steps.append({"statement": stmt[:120], "rowcount": max(res.rowcount, 0)})
+    except Exception as exc:
+        done = len(steps)
+        raise ConnectorError(f"Statement {done + 1} of {len(statements)} failed (nothing was committed): "
+                             f"{getattr(exc, 'orig', exc)}") from None
+    return {"columns": columns, "rows": rows, "truncated": truncated, "statements": len(statements), "steps": steps}
+
+
+# --------------------------------------------------------------------------- writing tables
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def write_rows(conn: SqlConnector, table_name: str, columns: list[str], rows: list[dict]) -> int:
+    """Append rows to a table, creating it (TEXT columns) or adding missing columns as needed."""
+    if not rows:
+        return 0
+    sa = _sa()
+    engine, schema = conn.engine, conn.schema
+    insp = sa.inspect(engine)
+    existing = {c["name"].lower(): c["name"] for c in insp.get_columns(table_name, schema=schema)} \
+        if insp.has_table(table_name, schema=schema) else None
+    quote = engine.dialect.identifier_preparer.quote
+    qualified = f"{quote(schema)}.{quote(table_name)}" if schema else quote(table_name)
+    if existing is None:
+        meta = sa.MetaData()
+        sa.Table(table_name, meta, *[sa.Column(c, sa.Text) for c in columns], schema=schema)
+        meta.create_all(engine)
+        existing = {c.lower(): c for c in columns}
+    else:
+        missing = [c for c in columns if c.lower() not in existing]
+        if missing:
+            with engine.begin() as db:
+                for c in missing:
+                    db.exec_driver_sql(f"ALTER TABLE {qualified} ADD COLUMN {quote(c)} TEXT")
+            existing.update({c.lower(): c for c in missing})
+    table = sa.Table(table_name, sa.MetaData(), schema=schema, autoload_with=engine)
+    # every row gets every column, otherwise a bulk insert keeps only the first row's keys
+    payload = [{existing[c.lower()]: (None if r.get(c) in ("", None) else str(r.get(c))) for c in columns}
+               for r in rows]
+    with engine.begin() as db:
+        db.execute(sa.insert(table), payload)
+    return len(payload)
+
+
+def _read_csv(path: Path) -> tuple[list[str], list[dict]]:
+    if not path.is_file():
+        return [], []
+    with path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str = "") -> dict[str, int]:
+    """Write load-ready / success / error tables for each mapping of a finished run. Returns rows per table."""
+    sql = _sql_connector(conn)
+    out_dir, written = Path(out_dir), {}
+    dry = run_id.endswith("_dryrun")
+    for obj in objects:
+        base = f"{prefix}{_safe(obj.name)}"
+
+        # 1. load-ready: exactly what was (or, for a dry run, would be) sent to the target
+        cols, rows = _read_csv(out_dir / f"{obj.name}_transformed.csv")
+        if rows:
+            ready_cols = ["_run_id"] + cols
+            written[f"{base}_load_ready"] = write_rows(
+                sql, f"{base}_load_ready", ready_cols, [{"_run_id": run_id, **r} for r in rows])
+
+        # 2. success: source id -> target id (live runs only)
+        if not dry:
+            ok = []
+            for r in read_results(out_dir / f"{obj.name}_results.json"):
+                if r.get("responseStatus") in SUCCESS_STATUSES:
+                    ok.append({"_run_id": run_id, "_source_id": r.get("_source_id"),
+                               "target_id": (r.get("data") or {}).get("id"),
+                               "response_status": r.get("responseStatus")})
+            if ok:
+                written[f"{base}_load_success"] = write_rows(sql, f"{base}_load_success", SUCCESS_COLUMNS, ok)
+
+        # 3. errors: local rejects (validation/transform) and the target's own error messages
+        errs: list[dict] = []
+        for suffix, stage in (("", "TRANSFORM"), ("_deferred", "DEFERRED_TRANSFORM")):
+            _, rej = _read_csv(out_dir / f"{obj.name}{suffix}_rejected.csv")
+            errs += [{"_run_id": run_id, "_stage": stage, "_row": r.get("_row"),
+                      "_source_id": r.get(obj.source_key) or r.get(obj.source_key.lower()),
+                      "_error_message": r.get("_errors")} for r in rej]
+        for suffix in ("", "_deferred"):
+            for r in read_results(out_dir / f"{obj.name}{suffix}_results.json"):
+                if r.get("responseStatus") in SUCCESS_STATUSES:
+                    continue
+                etype, efield, emsg = _flat_errors(r.get("errors") or [])
+                errs.append({"_run_id": run_id, "_stage": "TARGET" if not suffix else "DEFERRED_TARGET",
+                             "_row": r.get("_row"), "_source_id": r.get("_source_id"),
+                             "_error_type": etype, "_error_field": efield, "_error_message": emsg})
+        if errs:
+            written[f"{base}_load_errors"] = write_rows(sql, f"{base}_load_errors", ERROR_COLUMNS, errs)
+
+    for table, n in written.items():
+        log.info("Results written to %s: %s (%d row(s))", conn.name, table, n)
+    if not written:
+        log.info("No results to write to %s", conn.name)
+    return written
+
+
+# --------------------------------------------------------------------------- extract
+
+TABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+EXTRACT_MARK = "_extracted_at"      # marks a table this tool created, so "replace" never drops anything else
+
+
+def column_names(headers: list[str]) -> list[str]:
+    """Database-safe, unique, lower-case column names for the source columns (order preserved)."""
+    used, out = {EXTRACT_MARK}, []
+    for h in headers:
+        name = re.sub(r"[^a-z0-9_]", "_", str(h).strip().lower()) or "col"
+        if name[0].isdigit():
+            name = "c_" + name
+        name, i = name[:60], 2
+        base = name
+        while name in used:
+            name, i = f"{base}_{i}", i + 1
+        used.add(name)
+        out.append(name)
+    return out
+
+
+def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] = None, mode: str = "replace",
+                     limit: Optional[int] = None, batch_size: int = 1000) -> dict:
+    """Copy every row of a source reader into a (new) table of a SQL connection.
+
+    mode "replace": drop and re-create the table - only if this tool created it earlier.
+    mode "append" : add rows to the table, creating it or adding missing columns as needed.
+    All columns are TEXT (exactly what the source returned) plus ``_extracted_at``.
+    """
+    sql = _sql_connector(conn)
+    if not TABLE_NAME.match(table or ""):
+        raise ConnectorError("Table name must start with a letter or _ and use only letters, digits and _ (max 63 characters)")
+    if mode not in ("replace", "append"):
+        raise ConnectorError(f"Unknown extract mode '{mode}'")
+    headers = [h for h in reader.headers if not columns or h in columns]
+    if not headers:
+        raise ConnectorError("No columns selected to extract")
+    names = column_names(headers)
+    pairs = [(h.lower(), n) for h, n in zip(headers, names)]
+
+    sa = _sa()
+    insp = sa.inspect(sql.engine)
+    exists = insp.has_table(table, schema=sql.schema)
+    if exists and mode == "replace":
+        have = {c["name"] for c in insp.get_columns(table, schema=sql.schema)}
+        if EXTRACT_MARK not in have:
+            raise ConnectorError(f"Table '{table}' already exists and was not created by an extract, so it will not be "
+                                 f"replaced. Choose another table name (or drop it yourself in the Database page).")
+        quote = sql.engine.dialect.identifier_preparer.quote
+        with sql.engine.begin() as db:
+            db.exec_driver_sql(f"DROP TABLE {quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}")
+        log.info("Dropped previous extract table %s", table)
+
+    cols = names + [EXTRACT_MARK]
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    started, total, batch = time.time(), 0, []
+    log.info("Extracting %d column(s) from %s into %s.%s (%s)", len(names), getattr(reader, "label", reader.name),
+             conn.name, table, "replace" if mode == "replace" else "append")
+    if not exists or mode == "replace":   # create the table up front so an empty source still yields a table
+        meta = sa.MetaData()
+        sa.Table(table, meta, *[sa.Column(c, sa.Text) for c in cols], schema=sql.schema)
+        meta.create_all(sql.engine)
+    for _row_no, row, parse_error in reader.rows():
+        if parse_error:
+            continue
+        batch.append({**{n: row.get(k) for k, n in pairs}, EXTRACT_MARK: stamp})
+        total += 1
+        if len(batch) >= batch_size:
+            write_rows(sql, table, cols, batch)
+            batch = []
+            log.info("  %d row(s) extracted…", total)
+        if limit and total >= limit:
+            break
+    if batch:
+        write_rows(sql, table, cols, batch)
+    seconds = round(time.time() - started, 1)
+    log.info("Done: %d row(s) written to %s.%s in %.1fs", total, conn.name, table, seconds)
+    return {"table": table, "rows": total, "columns": names, "seconds": seconds, "mode": mode}
+
+
+# --------------------------------------------------------------------------- transform (visual rules -> load table)
+
+BUILD_MARK = "_built_at"          # marks a load table this tool built, so "rebuild" never drops anything else
+
+
+def _cell_text(value: Any) -> Optional[str]:
+    """Transformed values can be bools / lists (multi-select picklists) / dicts; store them as readable text."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple)):
+        return ";".join(str(v) for v in value)
+    if isinstance(value, dict):
+        import json
+        return json.dumps(value, default=str)
+    return str(value)
+
+
+def _drop_if_built(sql: SqlConnector, table: str, mark: str, what: str) -> None:
+    """Drop a table only if this tool created it earlier (it carries the marker column)."""
+    sa = _sa()
+    insp = sa.inspect(sql.engine)
+    if not insp.has_table(table, schema=sql.schema):
+        return
+    if mark not in {c["name"] for c in insp.get_columns(table, schema=sql.schema)}:
+        raise ConnectorError(f"Table '{table}' already exists and was not created by {what}, so it will not be "
+                             f"replaced. Choose another name (or drop it yourself in the SQL workbench).")
+    quote = sql.engine.dialect.identifier_preparer.quote
+    with sql.engine.begin() as db:
+        db.exec_driver_sql(f"DROP TABLE {quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}")
+
+
+def _create_text_table(sql: SqlConnector, table: str, columns: list[str]) -> None:
+    sa = _sa()
+    meta = sa.MetaData()
+    sa.Table(table, meta, *[sa.Column(c, sa.Text) for c in columns], schema=sql.schema)
+    meta.create_all(sql.engine)
+
+
+def transform_to_table(settings, hub, obj, conn, table: str, *, limit: Optional[int] = None,
+                       batch_size: int = 1000) -> dict:
+    """Apply a mapping's field rules (transforms, constants, defaults, validation) to every row of its
+    source table and write the *transformed* values into the load table ``table``.
+
+    Rows that fail a rule go to ``<table>_rejects`` with the reason. The load table has one column per
+    target field plus ``_source_id`` (the source key). Rebuilding replaces tables this tool built earlier.
+    """
+    from .ids import normalize_key
+    from .pipeline import check_headers
+    from .transformer import RecordTransformer, passes_filters
+    from .xref import XrefStore
+
+    sql = _sql_connector(conn)
+    if not TABLE_NAME.match(table or "") or len(table) > 55:
+        raise ConnectorError("Load table name must start with a letter or _ and use only letters, digits and _ (max 55 characters)")
+    rejects = f"{table}_rejects"
+    src = hub.source_for(obj).open(obj.source_object)
+    check_headers(obj, src)
+    targets = list(dict.fromkeys(f.target for f in obj.primary_fields))
+    if not targets:
+        raise ConnectorError("No fields to build: map at least one field")
+    cols = ["_source_id"] + [t for t in targets if t != "_source_id"] + [BUILD_MARK]
+    rcols = ["_row", "_source_id", "_error_message", BUILD_MARK]
+    _drop_if_built(sql, table, BUILD_MARK, "a transform")
+    _drop_if_built(sql, rejects, BUILD_MARK, "a transform")
+    _create_text_table(sql, table, cols)
+    _create_text_table(sql, rejects, rcols)
+
+    xref = XrefStore.in_memory_copy(settings.run.xref_db)
+    transformer = RecordTransformer(obj, xref, settings.run, phase="primary", normalize_ids=src.normalize_ids)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    counts = {"source_rows": 0, "filtered_out": 0, "duplicates": 0, "rejected": 0, "ready": 0}
+    good: list[dict] = []
+    bad: list[dict] = []
+    seen: set[str] = set()
+    key_col = obj.source_key.lower()
+    started = time.time()
+    log.info("Building load table %s.%s from %s (%d field rule(s))", conn.name, table, obj.source_object, len(targets))
+
+    def flush() -> None:
+        if good:
+            write_rows(sql, table, cols, good); good.clear()
+        if bad:
+            write_rows(sql, rejects, rcols, bad); bad.clear()
+
+    try:
+        for row_no, row, parse_error in src.rows():
+            counts["source_rows"] += 1
+            if limit and counts["source_rows"] > limit:
+                counts["source_rows"] -= 1
+                break
+            if parse_error:
+                counts["rejected"] += 1
+                bad.append({"_row": row_no, "_error_message": parse_error, BUILD_MARK: stamp})
+                continue
+            if not passes_filters(row, obj.filters):
+                counts["filtered_out"] += 1
+                continue
+            try:
+                source_id, key_error = normalize_key(row.get(key_col), src.normalize_ids), f"source key {obj.source_key} is blank"
+            except ValueError as exc:
+                source_id, key_error = None, str(exc)
+            if not source_id:
+                counts["rejected"] += 1
+                bad.append({"_row": row_no, "_error_message": key_error, BUILD_MARK: stamp})
+                continue
+            if source_id in seen:
+                counts["duplicates"] += 1
+                bad.append({"_row": row_no, "_source_id": source_id, "_error_message": f"duplicate source key {source_id}", BUILD_MARK: stamp})
+                continue
+            seen.add(source_id)
+            record, errors = transformer.transform(row)
+            if errors:
+                counts["rejected"] += 1
+                bad.append({"_row": row_no, "_source_id": source_id, "_error_message": "; ".join(errors), BUILD_MARK: stamp})
+                continue
+            counts["ready"] += 1
+            good.append({"_source_id": source_id, BUILD_MARK: stamp, **{k: _cell_text(v) for k, v in record.items()}})
+            if len(good) >= batch_size or len(bad) >= batch_size:
+                flush()
+                log.info("  %d row(s) processed…", counts["source_rows"])
+        flush()
+    finally:
+        xref.close()
+    seconds = round(time.time() - started, 1)
+    log.info("Done: %d ready, %d rejected, %d duplicate(s), %d filtered in %.1fs -> %s",
+             counts["ready"], counts["rejected"], counts["duplicates"], counts["filtered_out"], seconds, table)
+    return {"table": table, "rejects_table": rejects, "columns": cols[:-1], "seconds": seconds, **counts}

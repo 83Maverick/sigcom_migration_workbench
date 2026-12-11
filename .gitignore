@@ -1,0 +1,15 @@
+# secrets and local state - never commit
+.env
+.env.*
+!.env.example
+config/connections/*.yaml
+!config/connections/.gitkeep
+output/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.db
+*.log
+.vscode/
+.dbclient/

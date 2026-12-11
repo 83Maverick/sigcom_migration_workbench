@@ -1,0 +1,7 @@
+.venv
+.git
+.env
+output
+__pycache__
+*.pyc
+config/connections/*.yaml

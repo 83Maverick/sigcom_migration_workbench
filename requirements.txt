@@ -1,0 +1,5 @@
+requests>=2.31
+PyYAML>=6.0
+SQLAlchemy>=2.0       # SQL connector (any database); add the driver for yours, see README
+psycopg2-binary>=2.9  # PostgreSQL driver (other databases: pymysql, pyodbc, oracledb)
+python-dotenv>=1.0    # optional: load credentials from .env
