@@ -5,6 +5,7 @@ One job runs at a time - migrations share the xref store and the target's API li
 from __future__ import annotations
 
 import importlib
+import inspect
 import logging
 import threading
 import time
@@ -167,10 +168,14 @@ class JobManager:
                 raise ConfigError(f"'{src.name}' ({src.type}) cannot be used as a source")
             if not x.get("source_object"):
                 raise ConfigError("choose the object (table, file or query) to extract")
-            reader = src.open(str(x["source_object"]))
+            cols = x.get("columns") or None
+            if cols and "columns" in inspect.signature(src.open).parameters:
+                reader = src.open(str(x["source_object"]), columns=list(cols))   # e.g. Salesforce: query only these
+            else:
+                reader = src.open(str(x["source_object"]))
             job.result = {"extract": extract_to_table(
                 reader, hub.get(str(x.get("target_connection") or "")), str(x.get("table") or ""),
-                columns=x.get("columns") or None, mode=str(x.get("mode") or "replace"),
+                columns=cols, mode=str(x.get("mode") or "replace"),
                 limit=int(x["limit"]) if x.get("limit") else None)}
         finally:
             hub.close()

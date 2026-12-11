@@ -348,7 +348,7 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 .canvas-foot{display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--line);font-size:13px}
 .ctiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 .ctile{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--ink);transition:.15s}
-.ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile .cap{margin-left:auto;font-size:9.5px;font-weight:700;letter-spacing:.06em}
+.ctile:hover{border-color:var(--accent);background:var(--accent-soft)} .ctile b{display:block;font-size:13.5px} .ctile span{font-size:11.5px;color:var(--mute)} .ctile>div{flex:1;min-width:0} .ctile b,.ctile>div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ctile .cap{margin-left:auto;flex:none;white-space:nowrap;font-size:9.5px;font-weight:700;letter-spacing:.06em}
 </style>
 </head>
 <body>
@@ -467,7 +467,7 @@ async function refresh() { S.state = await api("GET", "/api/state"); $("#ver").t
 const routes = [
   [/^\/?$/, viewHome], [/^\/connections$/, viewConnections], [/^\/mappings$/, viewMappings],
   [/^\/mapping\/new$/, () => viewMappingEditor(null)], [/^\/mapping\/(.+)$/, (m) => viewMappingEditor(decodeURIComponent(m[1]))],
-  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m) => viewRunDetail(decodeURIComponent(m[1]))],
+  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
 ];
 const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates"};
 function crumb(path) {
@@ -545,7 +545,7 @@ async function viewHome(_, main) {
       h("span", {}, "Last run ", h("b", {}, last.id), ` · ${fmt(last.loaded)} loaded`), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(last.id)}, "Results →")]
       : [h("span", {class: "hint", style: "margin:0"}, "No runs yet. Results appear here after the first load."), h("span", {class: "grow"}), h("a", {class: "btn sm", href: "#/results"}, "Results →")]);
 
-  const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0"}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
+  const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0", title: cn.name}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
     h("span", {class: "cap"}, (cn.kinds || []).map(k => k === "source" ? "SRC" : "TGT").join(" · ")));
 
   main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Pipeline"),

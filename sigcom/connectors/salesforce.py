@@ -236,11 +236,24 @@ class SalesforceConnector(SourceConnector, TargetConnector):
                 return
             body = self._request("GET", f"{self._instance}{body['nextRecordsUrl']}")
 
-    def open(self, object_name: str) -> _SoqlReader:
+    def open(self, object_name: str, columns: Optional[list[str]] = None) -> _SoqlReader:
         if _SELECT.match(object_name):
             select = re.match(r"^\s*select\s+(.*?)\s+from\b", object_name, re.I | re.S)
             headers = [c.strip().split()[-1] for c in select.group(1).split(",")] if select else []
             return _SoqlReader(self, object_name, "SOQL query", headers)
+        if columns:
+            # The caller chose the columns (Extract page): query exactly those, so a column that would
+            # fall beyond the default field cap below is never silently dropped.
+            known = {f["name"].lower(): f["name"] for f in self._describe(object_name).get("fields", [])}
+            missing = [c for c in columns if c.lower() not in known]
+            if missing:
+                raise ConnectorError(f"{object_name} has no field(s): {', '.join(missing)}")
+            fields = [known[c.lower()] for c in columns]
+            soql = f"SELECT {', '.join(fields)} FROM {object_name}"
+            if len(soql) > 14000:
+                raise ConnectorError(f"{len(fields)} columns make the query too long for the Salesforce REST API "
+                                     f"(about 16,000 characters). Select fewer columns and extract in several steps.")
+            return _SoqlReader(self, soql, object_name, fields)
         fields, size = [], 0
         for f in self._describe(object_name).get("fields", []):
             if f.get("type") in _SKIP_TYPES:
