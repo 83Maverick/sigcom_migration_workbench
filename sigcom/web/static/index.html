@@ -579,6 +579,20 @@ a.cn.step:hover{border-color:var(--accent);box-shadow:0 6px 18px color-mix(in sr
 .stepbtn.on{color:var(--accent);border-left-color:var(--accent)}
 .hint{color:var(--mute)}
 @media (max-width:900px){nav{display:none}main{padding:0 16px 40px}}
+
+/* ---- readable system columns, activity feed, sidebar footer */
+.sysc{border-bottom:1px dotted var(--mute);cursor:help}
+nav .foot{display:flex;align-items:center;gap:10px;padding:12px 10px 4px;border-top:1px solid var(--line);margin-top:auto}
+nav .foot b{display:block;font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:130px}
+nav .foot span:not(.uav){display:block;font-size:11px;color:var(--mute)}
+.actlist{gap:0}
+.actday{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--mute);padding:12px 0 4px}
+.actday:first-child{padding-top:2px}
+.actrow{align-items:center;padding:9px 0;gap:12px}
+.acticon{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font-size:13px;font-weight:700;flex:none;color:var(--ic,var(--mute));background:color-mix(in srgb,var(--ic,var(--mute)) 15%,transparent)}
+.acticon.extract{--ic:var(--c-extract)} .acticon.transform{--ic:var(--c-transform)} .acticon.load{--ic:var(--c-load)} .acticon.auth{--ic:var(--c-setup)}
+.acticon.cfg{--ic:var(--c-explorer)} .acticon.stop{--ic:var(--err)} .acticon.bad{--ic:var(--err)}
+.actrow b{font-size:13.5px} .actn{margin-left:8px;font-size:11px;font-weight:700;color:var(--mute);background:var(--soft);border-radius:999px;padding:1px 8px}
 </style>
 </head>
 <body>
@@ -609,7 +623,7 @@ a.cn.step:hover{border-color:var(--accent);box-shadow:0 6px 18px color-mix(in sr
   <a href="#/connections" data-p="connections"><i>🔌</i>Connections</a>
   <a href="#/users" data-p="users" id="nav-users" style="display:none"><i>👥</i>Users</a>
   <a href="#/account" data-p="account"><i>🙍</i>My account</a>
-  <div class="foot">SMW · sign-in required</div>
+  <div class="foot" id="navfoot"></div>
 </nav>
 <main id="main"></main>
 </div>
@@ -805,11 +819,18 @@ function parseCsv(text) {
     else if (c === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; } else if (c !== "\r") cur += c; }
   if (cur || row.length) { row.push(cur); rows.push(row); } return rows;
 }
+/* Columns SMW adds itself start with "_" (_target_id, _extract_error ...). Show them as plain words; the tooltip keeps the real name for SQL. */
+function colHead(c) {
+  c = String(c);
+  if (!c.startsWith("_")) return c;
+  const words = c.replace(/^_+/, "").replace(/_/g, " ").trim();
+  return h("span", {class: "sysc", title: `System column ${c} (added by SMW)`}, words.charAt(0).toUpperCase() + words.slice(1));
+}
 function csvTable(text) {
   const rows = parseCsv(text.replace(/\n\.\.\. \(preview truncated[\s\S]*$/, "")); if (!rows.length) return h("p", {class: "hint"}, "Empty file.");
   const [head, ...body] = rows, shown = body.slice(0, 200);
   return h("div", {}, h("p", {class: "hint"}, `${body.length} row(s)${body.length > 200 ? " - showing the first 200" : ""}, ${head.length} column(s)`),
-    h("div", {class: "scroll", style: "max-height:60vh;overflow:auto"}, h("table", {}, h("thead", {}, h("tr", {}, head.map(c => h("th", {}, c)))),
+    h("div", {class: "scroll", style: "max-height:60vh;overflow:auto"}, h("table", {}, h("thead", {}, h("tr", {}, head.map(c => h("th", {}, colHead(c))))),
       h("tbody", {}, shown.map(r => h("tr", {}, head.map((_, i) => h("td", {}, r[i] ?? ""))))))));
 }
 const statTiles = (stats) => { const sum = (k) => stats.reduce((a, s) => a + (s[k] || 0), 0);
@@ -855,6 +876,8 @@ function paintUser() {
   if (u.must_change) forcePasswordChange();
   $("#nav-users").style.display = u.role === "admin" ? "" : "none";
   $("#quit").style.display = u.role === "admin" ? "" : "none";
+  $("#navfoot").replaceChildren(avatarEl(u, 30), h("div", {style: "min-width:0"}, h("b", {title: u.username}, u.full_name || u.username),
+    h("span", {}, `${u.role === "admin" ? "Administrator" : "User"} · v${S.state.version}`)));
 }
 function accountMenu() {
   const u = S.state && S.state.user; if (!u) return;
@@ -893,15 +916,27 @@ function ago(ts) {
   if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`; if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`; return new Date(t).toLocaleDateString();
 }
-const ACTION_LABEL = {login: "Signed in", logout: "Signed out", login_failed: "Failed sign-in", setup: "Created the first administrator", password_changed: "Changed their password", profile_updated: "Updated their profile",
+const ACTION_LABEL = {login: "Signed in", logout: "Signed out", login_failed: "Failed sign-in", server_stopped: "Stopped the server", setup: "Created the first administrator", password_changed: "Changed their password", profile_updated: "Updated their profile",
   user_created: "Added a user", user_updated: "Updated a user", user_deleted: "Deleted a user", connection_saved: "Saved a connection", connection_deleted: "Deleted a connection",
   extract_started: "Started an extract", extract_done: "Extract finished", extract_failed: "Extract failed", transform_started: "Started a transform", transform_done: "Transform finished", transform_failed: "Transform failed",
   run_started: "Started a load run", run_done: "Load run finished", run_failed: "Load run failed", transformation_saved: "Saved a transformation", transformation_deleted: "Deleted a transformation"};
 const actionLabel = (a) => ACTION_LABEL[a] || a.replace(/_/g, " ");
+const ACT_KIND = (a) => /^extract/.test(a) ? ["extract", "⬇"] : /^transform/.test(a) ? ["transform", "ƒ"] : /^run/.test(a) ? ["load", "⬆"] : /^(login|logout|setup|password)/.test(a) ? ["auth", "●"] : /^server/.test(a) ? ["stop", "⏻"] : ["cfg", "✎"];
 function activityList(rows, empty) {
   if (!rows.length) return h("p", {class: "hint"}, empty || "Nothing yet.");
-  return h("div", {class: "actlist"}, rows.map(r => h("div", {class: "actrow"}, h("span", {class: "actdot " + (/failed|aborted/.test(r.action) ? "bad" : /done|login$|saved|created/.test(r.action) ? "ok" : "")}),
-    h("div", {class: "grow"}, h("b", {}, actionLabel(r.action)), r.detail ? h("div", {class: "hint", style: "margin:0"}, r.detail) : null), h("span", {class: "hint", style: "margin:0;white-space:nowrap", title: r.when}, ago(r.when)))));
+  const groups = [];                                        // fold identical neighbours: "Signed in ×4"
+  for (const r of rows) { const g = groups[groups.length - 1]; if (g && g.action === r.action && g.detail === r.detail && g.when.slice(0, 10) === r.when.slice(0, 10)) g.n++; else groups.push({...r, n: 1}); }
+  const day = (w) => { const d = new Date(w.replace(" ", "T")), t = new Date(); const diff = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    return isNaN(diff) ? w.slice(0, 10) : diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : d.toLocaleDateString(undefined, {day: "numeric", month: "short", year: "numeric"}); };
+  const out = []; let last = "";
+  for (const g of groups) {
+    const d = day(g.when); if (d !== last) { out.push(h("div", {class: "actday"}, d)); last = d; }
+    const [kind, glyph] = ACT_KIND(g.action), bad = /failed|aborted/.test(g.action);
+    out.push(h("div", {class: "actrow"}, h("span", {class: "acticon " + (bad ? "bad" : kind)}, bad ? "!" : glyph),
+      h("div", {class: "grow", style: "min-width:0"}, h("b", {}, actionLabel(g.action), g.n > 1 ? h("span", {class: "actn"}, `×${g.n}`) : null), g.detail ? h("div", {class: "hint", style: "margin:1px 0 0"}, g.detail) : null),
+      h("span", {class: "hint", style: "margin:0;white-space:nowrap", title: g.when}, ago(g.when))));
+  }
+  return h("div", {class: "actlist"}, out);
 }
 async function recentActivity(user, n) {
   try { return (await api("GET", `/api/report?type=activity&user=${encodeURIComponent(user)}&limit=${n}`)).rows; } catch { return []; }
@@ -2470,7 +2505,7 @@ function sqlResultView(r, ms, opts = {}) {
     const steps = !hasRows || r.statements > 1 ? h("div", {class: "res-steps"}, r.steps.map((s, i) => h("div", {class: "res-step"}, h("span", {class: "n"}, i + 1), h("code", {}, s.statement.replace(/\s+/g, " ")),
       h("span", {class: "hint", style: "margin:0 0 0 auto;white-space:nowrap"}, s.rows !== undefined ? `${s.rows} row${s.rows === 1 ? "" : "s"}` : `${s.rowcount} row${s.rowcount === 1 ? "" : "s"} affected`)))) : null;
     box.replaceChildren(h("div", {class: "res-h"}, ...chips, h("span", {class: "grow"}), ...actions), steps,
-      hasRows ? h("div", {class: "res-t", style: opts.maxHeight ? `max-height:${opts.maxHeight}` : ""}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {class: "rn"}, "#"), keep.map(i => h("th", {}, r.columns[i])))),
+      hasRows ? h("div", {class: "res-t", style: opts.maxHeight ? `max-height:${opts.maxHeight}` : ""}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {class: "rn"}, "#"), keep.map(i => h("th", {}, colHead(r.columns[i]))))),
         h("tbody", {}, r.rows.map((row, n) => h("tr", {}, h("td", {class: "rn"}, n + 1), keep.map(i => { const v = row[i]; return v === null ? h("td", {}, h("span", {class: "nul"}, "NULL")) : h("td", {title: v.length > 40 ? v : null}, v); })))))) : null,
       r.truncated ? h("div", {class: "hint", style: "padding:8px 14px"}, "Only the first 500 rows are shown. Add a WHERE clause or LIMIT to narrow the result.") : null,
       !hasRows && r.statements && !opts.hideStatements ? h("div", {class: "hint", style: "padding:8px 14px"}, "Changes were committed to the database.") : null);
@@ -3135,7 +3170,7 @@ function reportCard() {
   function draw(columns) {
     paintFile();
     if (!rows.length) return out.replaceChildren(h("p", {class: "hint"}, type.value === "activity" ? "No activity matches these filters." : type.value === "extract" ? "No extracted tables match these filters." : "No load results match. Loads only appear here when “Also write results to database” was on for the run."));
-    out.replaceChildren(h("div", {class: "scroll", style: "max-height:42vh"}, h("table", {}, h("thead", {}, h("tr", {}, columns.map(c => h("th", {}, c.replace(/_/g, " ").trim())))),
+    out.replaceChildren(h("div", {class: "scroll", style: "max-height:42vh"}, h("table", {}, h("thead", {}, h("tr", {}, columns.map(c => h("th", {}, c.startsWith("_") ? colHead(c) : c.replace(/_/g, " "))))),
       h("tbody", {}, rows.map(r => h("tr", {},
         columns.map(c => h("td", {class: typeof r[c] === "number" ? "num" : "", title: typeof r[c] === "string" && r[c].length > 30 ? r[c] : null}, c === "status" || c === "_extract_status" ? h("span", {class: "badge " + (r[c] === "ok" || r[c] === "success" ? "ok" : "warn")}, r[c]) : (r[c] ?? "")))))))),
       total > rows.length ? h("p", {class: "hint"}, `Showing the first ${rows.length} of ${total} rows. Excel and CSV downloads include all ${total}.`) : null);
