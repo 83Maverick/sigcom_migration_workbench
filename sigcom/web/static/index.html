@@ -354,6 +354,17 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 .login .brand{display:flex;align-items:center;gap:12px;margin-bottom:18px}.login .brand img{width:38px;height:38px}.login .brand b{display:block;font-size:22px;letter-spacing:.08em}.login .brand span{font-size:12px;color:var(--mute)}
 .login h3{margin:0 0 4px;font-size:16px}.login p{margin:0 0 14px;font-size:12.5px;color:var(--mute)}.login input{width:100%;box-sizing:border-box;height:38px;margin-bottom:10px}.login button.primary{width:100%;height:40px;margin-top:4px}
 .avatar{cursor:pointer;user-select:none}
+.uav{display:inline-grid;place-items:center;border-radius:50%;color:#fff;font-weight:700;flex:none;letter-spacing:.02em}
+.ulist{display:flex;flex-direction:column;gap:8px}
+.urow{display:grid;grid-template-columns:minmax(220px,1.4fr) minmax(150px,1fr) minmax(150px,.9fr) auto;gap:14px;align-items:center;padding:12px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.urow.off{opacity:.6}.uwho{display:flex;gap:12px;align-items:center;min-width:0}.uwho b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ubadges{display:flex;gap:6px;flex-wrap:wrap}.umeta{font-size:12.5px}.uact{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:1100px){.urow{grid-template-columns:1fr 1fr}.uact{justify-content:flex-start}}
+.chk-row{display:flex;gap:8px;align-items:center;font-size:13px;margin:0}.chk-row input{width:auto;height:auto;margin:0}
+.acct-head{display:flex;gap:16px;align-items:center}
+.actlist{display:flex;flex-direction:column}.actrow{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.actrow:last-child{border-bottom:0}
+.actdot{width:9px;height:9px;border-radius:50%;background:var(--mute);margin-top:5px;flex:none}.actdot.ok{background:#3ccf91}.actdot.bad{background:#ff6b6b}
+.welcome{display:flex;gap:14px;align-items:center;margin-bottom:14px;padding:14px 18px}.welcome .grow{min-width:0}
 </style>
 </head>
 <body>
@@ -381,6 +392,7 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
   <div class="sect">Setup</div>
   <a href="#/connections" data-p="connections"><i>🔌</i>Connections</a>
   <a href="#/users" data-p="users" id="nav-users" style="display:none"><i>👥</i>Users</a>
+  <a href="#/account" data-p="account"><i>🙍</i>My account</a>
   <div class="foot">SMW · sign-in required</div>
 </nav>
 <main id="main"></main>
@@ -422,6 +434,7 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && data.auth) { showLogin(); throw new Error("Sign in to continue"); }
+  if (res.status === 403 && data.must_change) { forcePasswordChange(); throw new Error(data.error); }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -497,13 +510,14 @@ async function showLogin() {
 }
 function paintUser() {
   const u = S.state && S.state.user; if (!u) return;
-  const me = $("#me"); me.textContent = u.username[0].toUpperCase(); me.title = `${u.username} (${u.role}) - click for account`;
+  const me = $("#me"); me.textContent = initials(u); me.style.background = `hsl(${avatarHue(u.username)} 45% 38%)`; me.title = `${u.full_name || u.username} (${u.role}) - click for account`;
+  if (u.must_change) forcePasswordChange();
   $("#nav-users").style.display = u.role === "admin" ? "" : "none";
 }
 function accountMenu() {
   const u = S.state && S.state.user; if (!u) return;
-  modal("Account", h("div", {}, h("p", {}, "Signed in as ", h("b", {}, u.username), ` · ${u.role === "admin" ? "Administrator" : "User"}`)),
-    [{label: "Change password", onclick: () => { setTimeout(changePassword, 0); }},
+  modal("Account", h("div", {style: "display:flex;gap:12px;align-items:center;padding-bottom:10px"}, avatarEl(u, 44), h("div", {}, h("b", {}, u.full_name || u.username), h("div", {class: "hint", style: "margin:0"}, `@${u.username} · ${u.role === "admin" ? "Administrator" : "User"}`))),
+    [{label: "My account", onclick: () => { location.hash = "#/account"; }}, {label: "Change password", onclick: () => { setTimeout(changePassword, 0); }},
      {label: "Sign out", primary: true, onclick: async () => { try { await api("POST", "/api/auth/logout"); } catch {} S.state = null; $("#main").replaceChildren(); showLogin(); }},
      {label: "Close"}]);
 }
@@ -513,39 +527,122 @@ function changePassword() {
     if (n1.value !== n2.value) { toast("The new passwords do not match"); return true; }
     try { await api("POST", "/api/auth/password", {current: cur.value, new: n1.value}); toast("Password changed"); } catch (e) { toast(e.message); return true; } }}]);
 }
+const initials = (u) => ((u.full_name || u.username).trim().split(/[\s._@-]+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("") || "?").toUpperCase();
+const avatarHue = (name) => { let n = 0; for (const c of name) n = (n * 31 + c.charCodeAt(0)) % 360; return n; };
+const avatarEl = (u, size = 34) => h("span", {class: "uav", style: `width:${size}px;height:${size}px;font-size:${Math.round(size * .4)}px;background:hsl(${avatarHue(u.username)} 45% 38%)`}, initials(u));
+function ago(ts) {
+  if (!ts) return "never";
+  const t = new Date(ts.replace(" ", "T")).getTime(); if (isNaN(t)) return ts;
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`; if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`; return new Date(t).toLocaleDateString();
+}
+const ACTION_LABEL = {login: "Signed in", logout: "Signed out", login_failed: "Failed sign-in", setup: "Created the first administrator", password_changed: "Changed their password", profile_updated: "Updated their profile",
+  user_created: "Added a user", user_updated: "Updated a user", user_deleted: "Deleted a user", connection_saved: "Saved a connection", connection_deleted: "Deleted a connection",
+  extract_started: "Started an extract", extract_done: "Extract finished", extract_failed: "Extract failed", transform_started: "Started a transform", transform_done: "Transform finished", transform_failed: "Transform failed",
+  run_started: "Started a load run", run_done: "Load run finished", run_failed: "Load run failed", transformation_saved: "Saved a transformation", transformation_deleted: "Deleted a transformation"};
+const actionLabel = (a) => ACTION_LABEL[a] || a.replace(/_/g, " ");
+function activityList(rows, empty) {
+  if (!rows.length) return h("p", {class: "hint"}, empty || "Nothing yet.");
+  return h("div", {class: "actlist"}, rows.map(r => h("div", {class: "actrow"}, h("span", {class: "actdot " + (/failed|aborted/.test(r.action) ? "bad" : /done|login$|saved|created/.test(r.action) ? "ok" : "")}),
+    h("div", {class: "grow"}, h("b", {}, actionLabel(r.action)), r.detail ? h("div", {class: "hint", style: "margin:0"}, r.detail) : null), h("span", {class: "hint", style: "margin:0;white-space:nowrap", title: r.when}, ago(r.when)))));
+}
+async function recentActivity(user, n) {
+  try { return (await api("GET", `/api/report?type=activity&user=${encodeURIComponent(user)}&limit=${n}`)).rows; } catch { return []; }
+}
+function forcePasswordChange() {
+  if (document.querySelector(".force-pw")) return;
+  const cur = h("input", {type: "password", placeholder: "Current (temporary) password", autocomplete: "current-password"}), n1 = h("input", {type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password"}), n2 = h("input", {type: "password", placeholder: "Repeat new password", autocomplete: "new-password"});
+  const msg = h("div", {class: "note err", style: "display:none;margin:0 0 10px"});
+  const ov = h("div", {class: "login-bg force-pw"}, h("form", {class: "login", onsubmit: async (e) => {
+    e.preventDefault(); msg.style.display = "none";
+    if (n1.value !== n2.value) { msg.textContent = "The new passwords do not match"; msg.style.display = ""; return; }
+    try { await api("POST", "/api/auth/password", {current: cur.value, new: n1.value}); ov.remove(); toast("Password changed"); route(); }
+    catch (err) { msg.textContent = err.message; msg.style.display = ""; } }},
+    h("div", {class: "brand"}, h("img", {src: "/logo-mark.svg", alt: ""}), h("div", {}, h("b", {}, "SMW"), h("span", {}, "Sigcom Migration Workbench"))),
+    h("h3", {}, "Choose a new password"), h("p", {}, "An administrator asked you to set your own password before you continue."), msg, cur, n1, n2, h("button", {class: "primary", type: "submit"}, "Save and continue")));
+  document.body.append(ov); cur.focus();
+}
 async function viewUsers(_, main) {
-  const u = S.state.user;
-  if (!u || u.role !== "admin") return main.append(errBox("Only an administrator can manage users."));
-  const draw = async () => {
-    const r = await api("GET", "/api/users");
-    box.replaceChildren(h("div", {class: "scroll"}, h("table", {}, h("thead", {}, h("tr", {}, ["User", "Role", "Created", "Last sign-in", ""].map(t => h("th", {}, t)))),
-      h("tbody", {}, r.users.map(x => h("tr", {}, h("td", {}, h("b", {}, x.username), x.username === u.username ? h("span", {class: "badge", style: "margin-left:8px"}, "you") : null),
-        h("td", {}, h("select", {onchange: async (e) => { try { await api("PUT", `/api/users/${encodeURIComponent(x.username)}`, {role: e.target.value}); toast("Role updated"); } catch (err) { toast(err.message); } draw(); }},
-          ["admin", "user"].map(o => h("option", {value: o, selected: o === x.role}, o === "admin" ? "Administrator" : "User")))),
-        h("td", {}, (x.created || "").replace("T", " ")), h("td", {}, (x.last_login || "never").replace("T", " ")),
-        h("td", {}, h("button", {class: "sm", onclick: () => resetPw(x.username)}, "Reset password"),
-          x.username === u.username ? null : h("button", {class: "sm", style: "margin-left:6px", onclick: () => modal("Delete user", h("p", {}, `Delete ${x.username}? They can no longer sign in.`),
-            [{label: "Cancel"}, {label: "Delete", danger: true, onclick: async () => { try { await api("DELETE", `/api/users/${encodeURIComponent(x.username)}`); toast("Deleted"); } catch (e) { toast(e.message); } draw(); }}])}, "Delete"))))))));
-  };
-  const resetPw = (name) => { const pw = h("input", {type: "password", placeholder: "New password (8+ characters)", autocomplete: "new-password"});
-    modal(`Reset password for ${name}`, h("div", {}, pw), [{label: "Cancel"}, {label: "Reset", primary: true, onclick: async () => { try { await api("PUT", `/api/users/${encodeURIComponent(name)}`, {password: pw.value}); toast("Password reset"); } catch (e) { toast(e.message); return true; } }}]); };
-  const add = () => { const nm = h("input", {placeholder: "Username", autocomplete: "off"}), pw = h("input", {type: "password", placeholder: "Password (8+ characters)", autocomplete: "new-password"}),
+  const me = S.state.user;
+  if (!me || me.role !== "admin") return main.append(errBox("Only an administrator can manage users."));
+  let users = [], filter = "all", q = "";
+  const body = h("div"), tiles = h("div", {class: "tiles"});
+  const call = async (fn, ok) => { try { await fn(); if (ok) toast(ok); } catch (e) { toast(e.message); return true; } await load(); };
+  async function load() { users = (await api("GET", "/api/users")).users; draw(); }
+  const vis = () => users.filter(u => (filter === "all" || (filter === "admin" && u.role === "admin") || (filter === "user" && u.role === "user") || (filter === "disabled" && u.disabled))
+    && (!q || `${u.username} ${u.full_name} ${u.email}`.toLowerCase().includes(q)));
+  function draw() {
+    tiles.replaceChildren(stat("Users", users.length), stat("Administrators", users.filter(u => u.role === "admin").length), stat("Online now", users.filter(u => u.online).length, "ok"), stat("Disabled", users.filter(u => u.disabled).length, users.some(u => u.disabled) ? "warn" : ""));
+    const list = vis();
+    body.replaceChildren(!list.length ? h("div", {class: "card empty"}, h("b", {}, "No users match.")) : h("div", {class: "ulist"}, list.map(u => {
+      const self = u.username === me.username;
+      return h("div", {class: "urow" + (u.disabled ? " off" : "")},
+        h("div", {class: "uwho"}, avatarEl(u, 40), h("div", {style: "min-width:0"}, h("b", {}, u.full_name || u.username, self ? h("span", {class: "badge", style: "margin-left:8px"}, "you") : null),
+          h("div", {class: "hint", style: "margin:0"}, "@" + u.username + (u.email ? " · " + u.email : "")))),
+        h("div", {class: "ubadges"}, h("span", {class: "badge " + (u.role === "admin" ? "ok" : "")}, u.role === "admin" ? "Administrator" : "User"),
+          u.disabled ? h("span", {class: "badge err"}, "Disabled") : u.must_change ? h("span", {class: "badge warn"}, "Must change password") : null,
+          u.online ? h("span", {class: "badge ok"}, "● online") : null),
+        h("div", {class: "umeta"}, h("div", {title: u.last_login}, "Signed in ", h("b", {}, ago(u.last_login))), h("div", {class: "hint", style: "margin:0", title: u.last_activity}, "Last activity " + ago(u.last_activity))),
+        h("div", {class: "uact"}, h("button", {class: "sm", onclick: () => activity(u)}, "Activity"), h("button", {class: "sm", onclick: () => edit(u)}, "Edit"), h("button", {class: "sm", onclick: () => resetPw(u)}, "Reset password"),
+          self ? null : h("button", {class: "sm", onclick: () => call(() => api("PUT", `/api/users/${encodeURIComponent(u.username)}`, {disabled: !u.disabled}), u.disabled ? "Account enabled" : "Account disabled")}, u.disabled ? "Enable" : "Disable"),
+          self ? null : h("button", {class: "sm danger", onclick: () => modal("Delete user", h("p", {}, `Delete ${u.username}? They can no longer sign in. Their past activity stays in the log.`),
+            [{label: "Cancel"}, {label: "Delete", danger: true, onclick: () => call(() => api("DELETE", `/api/users/${encodeURIComponent(u.username)}`), "User deleted")}])}, "Delete")));
+    })));
+  }
+  async function activity(u) {
+    const rows = await recentActivity(u.username, 100);
+    modal(`Activity · ${u.full_name || u.username}`, h("div", {style: "max-height:55vh;overflow:auto"}, activityList(rows, "No activity recorded for this user yet.")), [{label: "Close"}], true);
+  }
+  const field = (label, el, hint) => h("div", {}, h("label", {}, label), el, hint ? h("div", {class: "hint"}, hint) : null);
+  function edit(u) {
+    const fn = h("input", {value: u.full_name || "", placeholder: "Full name"}), em = h("input", {value: u.email || "", placeholder: "name@company.com", type: "email"}),
+      role = h("select", {}, h("option", {value: "user", selected: u.role === "user"}, "User"), h("option", {value: "admin", selected: u.role === "admin"}, "Administrator"));
+    modal(`Edit ${u.username}`, h("div", {class: "stack"}, field("Full name", fn), field("Email", em), field("Role", role, "Administrators manage users and connections. Users run Extract, Transform and Load.")),
+      [{label: "Cancel"}, {label: "Save", primary: true, onclick: () => call(() => api("PUT", `/api/users/${encodeURIComponent(u.username)}`, {full_name: fn.value, email: em.value, role: role.value}), "Saved")}]);
+  }
+  function resetPw(u) {
+    const pw = h("input", {type: "password", placeholder: "New temporary password (8+ characters)", autocomplete: "new-password"}), must = h("input", {type: "checkbox", checked: true});
+    modal(`Reset password · ${u.username}`, h("div", {class: "stack"}, pw, h("label", {class: "chk-row"}, must, " They must choose their own password at the next sign-in")),
+      [{label: "Cancel"}, {label: "Reset", primary: true, onclick: () => call(() => api("PUT", `/api/users/${encodeURIComponent(u.username)}`, {password: pw.value, must_change: must.checked}), "Password reset")}]);
+  }
+  function add() {
+    const nm = h("input", {placeholder: "Username (letters, digits, . _ - @)", autocomplete: "off"}), fn = h("input", {placeholder: "Full name (optional)"}), em = h("input", {placeholder: "Email (optional)", type: "email"}),
+      pw = h("input", {type: "password", placeholder: "Temporary password (8+ characters)", autocomplete: "new-password"}), must = h("input", {type: "checkbox", checked: true}),
       role = h("select", {}, h("option", {value: "user"}, "User"), h("option", {value: "admin"}, "Administrator"));
-    modal("Add user", h("div", {class: "stack"}, nm, pw, role), [{label: "Cancel"}, {label: "Add", primary: true, onclick: async () => {
-      try { await api("POST", "/api/users", {username: nm.value.trim(), password: pw.value, role: role.value}); toast("User added"); } catch (e) { toast(e.message); return true; } draw(); }}]); };
-  const box = h("div");
-  main.append(h("div", {class: "row"}, h("h2", {class: "grow"}, "Users"), h("button", {class: "primary", onclick: add}, "+ Add user")),
-    h("p", {class: "sub"}, "Administrators manage users and connections. Users run Extract, Transform and Load and view Results. Everything is recorded in Results → Activity."), box);
-  await draw();
+    modal("Add user", h("div", {class: "stack"}, field("Username", nm), field("Full name", fn), field("Email", em), field("Role", role), field("Password", pw),
+      h("label", {class: "chk-row"}, must, " They must choose their own password at first sign-in")),
+      [{label: "Cancel"}, {label: "Add user", primary: true, onclick: () => call(() => api("POST", "/api/users", {username: nm.value.trim(), password: pw.value, role: role.value, full_name: fn.value, email: em.value, must_change: must.checked}), "User added")}]);
+  }
+  const search = h("input", {class: "search", placeholder: "Search name, username or email…", type: "search", oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); }});
+  const chips = [["all", "Everyone"], ["admin", "Administrators"], ["user", "Users"], ["disabled", "Disabled"]].map(([k, l]) => h("button", {class: "chip" + (k === filter ? " on" : ""), onclick: (e) => { filter = k; chips.forEach(c => c.classList.toggle("on", c === e.target)); draw(); }}, l));
+  main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Users"), h("div", {class: "sub", style: "margin:0"}, "Add people, set their role, and see who is signed in and what they did. Everything is also recorded in Results → Activity.")),
+    h("button", {class: "primary", onclick: add}, "+ Add user")), tiles, h("div", {class: "row", style: "align-items:center;margin:14px 0 10px;flex-wrap:wrap"}, search, h("div", {class: "chips", style: "margin:0"}, chips)), body);
+  await load();
+}
+async function viewAccount(_, main) {
+  const me = await api("GET", "/api/me");
+  const rows = await recentActivity(me.username, 15);
+  const fn = h("input", {value: me.full_name || "", placeholder: "Your full name"}), em = h("input", {value: me.email || "", placeholder: "name@company.com", type: "email"});
+  const field = (label, el) => h("div", {}, h("label", {}, label), el);
+  main.append(h("div", {class: "acct-head"}, avatarEl(me, 64), h("div", {}, h("h2", {style: "margin:0"}, me.full_name || me.username),
+      h("div", {class: "hint", style: "margin:2px 0 0"}, "@" + me.username + " · ", h("span", {class: "badge " + (me.role === "admin" ? "ok" : "")}, me.role === "admin" ? "Administrator" : "User"), me.last_login ? ` · last sign-in ${ago(me.last_login)}` : ""))),
+    h("div", {class: "cols2", style: "margin-top:16px"}, h("div", {class: "stack"},
+      h("div", {class: "card"}, h("h3", {style: "margin-top:0"}, "Profile"), h("div", {class: "stack"}, field("Full name", fn), field("Email", em),
+        h("div", {}, h("button", {class: "primary", onclick: async () => { try { await api("PUT", "/api/me", {full_name: fn.value, email: em.value}); toast("Profile saved"); route(); } catch (e) { toast(e.message); } }}, "Save profile")))),
+      h("div", {class: "card"}, h("h3", {style: "margin-top:0"}, "Security"), h("p", {class: "hint"}, "Use at least 8 characters. Changing your password signs your other sessions out."),
+        h("button", {onclick: changePassword}, "Change password"))),
+      h("div", {class: "card"}, h("div", {class: "row", style: "align-items:center"}, h("h3", {style: "margin:0", class: "grow"}, "My recent activity"), h("a", {class: "btn sm", href: "#/results"}, "Open Results →")),
+        h("div", {style: "margin-top:10px"}, activityList(rows, "You have not done anything yet - start with Extract.")))));
 }
 
 /* ---------- routing ---------- */
 const routes = [
   [/^\/?$/, viewHome], [/^\/connections$/, viewConnections], [/^\/mappings$/, viewMappings],
   [/^\/mapping\/new$/, () => viewMappingEditor(null)], [/^\/mapping\/(.+)$/, (m) => viewMappingEditor(decodeURIComponent(m[1]))],
-  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/users$/, viewUsers], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
+  [/^\/run$/, viewRun], [/^\/explorer$/, viewExplorer], [/^\/database$/, viewDatabase], [/^\/extract$/, viewExtract], [/^\/transform$/, viewTransform], [/^\/load$/, viewLoad], [/^\/templates$/, viewTemplates], [/^\/users$/, viewUsers], [/^\/account$/, viewAccount], [/^\/results$/, viewResults], [/^\/results\/(.+)$/, (m, main) => viewRunDetail(decodeURIComponent(m[1]), main)],
 ];
-const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates", users: "Users"};
+const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates", users: "Users", account: "My account"};
 function crumb(path) {
   const parts = path.split("/").filter(Boolean), base = parts[0] || "", items = [h("a", {href: "#/"}, "Pipeline")];
   if (base) items.push(h("span", {class: "sep"}, "›"), h("a", {href: base === "mapping" ? "#/mappings" : "#/" + base}, CRUMBS[base] || base));
@@ -583,6 +680,7 @@ const openInWorkbench = (db, sql) => { sessionStorage.setItem("sigcom-db-conn", 
 async function viewHome(_, main) {
   const c = S.state.connections.length, maps = S.state.mappings, P = pipe();
   let runs = []; try { runs = (await api("GET", "/api/runs")).runs; } catch { /* home works without history */ }
+  const me = S.state.user, mine = me ? await recentActivity(me.username, 6) : [];
   const live = runs.filter(r => !r.dry_run), last = live[0] || runs[0];
   const count = async (t) => {
     if (!P.db || !t || !TABLE_OK.test(t)) return null;
@@ -624,7 +722,11 @@ async function viewHome(_, main) {
   const tile = (cn) => h("a", {class: "ctile", href: "#/connections"}, sysIcon(cn.type, 34), h("div", {style: "min-width:0", title: cn.name}, h("b", {}, cn.name), h("span", {}, typeLabel(cn.type))),
     h("span", {class: "cap"}, (cn.kinds || []).map(k => k === "source" ? "SRC" : "TGT").join(" · ")));
 
-  main.append(h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Pipeline"),
+  const hour = new Date().getHours(), greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const welcome = me ? h("div", {class: "card welcome"}, avatarEl(me, 46), h("div", {class: "grow"}, h("b", {style: "font-size:16px"}, `${greet}, ${(me.full_name || me.username).split(" ")[0]}`),
+    h("div", {class: "hint", style: "margin:2px 0 0"}, `${me.role === "admin" ? "Administrator" : "User"} · ${mine.length ? "last activity " + ago(mine[0].when) : "welcome to SMW - start with Extract"}`)),
+    h("a", {class: "btn sm", href: "#/extract"}, "Start an extract"), h("a", {class: "btn sm", href: "#/account"}, "My account")) : null;
+  main.append(welcome, h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Pipeline"),
     h("div", {class: "sub", style: "margin:0"}, "Source → Extract table → Transform → Load table → Target. Select any step or table to open it.")),
     P.stg || P.rdy || P.src ? h("button", {class: "sm", onclick: () => { localStorage.removeItem(PIPE_KEY); route(); }}, "Start a new pipeline") : null),
     !c ? h("div", {class: "note warn"}, "No connections yet. ", h("a", {href: "#/connections"}, "Add a source and a target connection"), " to begin.") : null,
@@ -637,7 +739,9 @@ async function viewHome(_, main) {
         runs.length ? runs.slice(0, 6).map(r => h("div", {class: "runrow"},
           h("div", {class: "grow"}, h("b", {}, r.id), h("span", {class: "hint"}, r.objects.join(", ") || "no summary")),
           h("span", {class: "badge " + (r.dry_run ? "" : "ok")}, r.dry_run ? "dry run" : "live"), h("span", {class: "hint"}, `${r.loaded} loaded`),
-          h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(r.id)}, "Open"))) : h("p", {class: "hint"}, "No runs yet."))));
+          h("a", {class: "btn sm", href: "#/results/" + encodeURIComponent(r.id)}, "Open"))) : h("p", {class: "hint"}, "No runs yet.")),
+      h("div", {class: "card", style: "grid-column:1/-1"}, h("div", {class: "row", style: "align-items:center;margin-bottom:6px"}, h("div", {class: "ctitle grow", style: "margin:0"}, "My recent activity"), h("a", {class: "btn sm", href: "#/account"}, "All →")),
+        activityList(mine, "Nothing yet - your extracts, transforms and loads will show up here."))));
 }
 
 /* ---------- Connections ---------- */
@@ -645,6 +749,9 @@ const SYS_ART = {
   csv: ["#2e9e6b", '<rect x="10" y="11" width="20" height="18" rx="2.5" fill="none" stroke="#fff" stroke-width="2.2"/><path d="M10 17.5h20M10 23.5h20M20 11v18" stroke="#fff" stroke-width="2"/>'],
   sql: ["#3b82c4", '<g fill="none" stroke="#fff" stroke-width="2.2"><ellipse cx="20" cy="13" rx="9" ry="3.5"/><path d="M11 13v14c0 2 4 3.5 9 3.5s9-1.5 9-3.5V13"/><path d="M11 20c0 2 4 3.5 9 3.5s9-1.5 9-3.5"/></g>'],
   salesforce: ["#1ea7e1", '<path d="M13.5 28a5.5 5.5 0 0 1-.9-10.9A7.5 7.5 0 0 1 26.6 15.6 6 6 0 0 1 28 28z" fill="#fff"/>'],
+  s3: ["#e8871e", '<path d="M12 29a5.5 5.5 0 0 1-.9-10.9A8 8 0 0 1 26.8 16 6.2 6.2 0 0 1 28.5 29z" fill="#fff"/><text x="20" y="26.5" text-anchor="middle" font-family="Segoe UI,Arial" font-weight="800" font-size="9.5" fill="#e8871e">S3</text>'],
+  azure_blob: ["#0f78d4", '<path d="M12 29a5.5 5.5 0 0 1-.9-10.9A8 8 0 0 1 26.8 16 6.2 6.2 0 0 1 28.5 29z" fill="#fff"/><text x="20" y="26.5" text-anchor="middle" font-family="Segoe UI,Arial" font-weight="800" font-size="9.5" fill="#0f78d4">AZ</text>'],
+  gcs: ["#2f9e5b", '<path d="M12 29a5.5 5.5 0 0 1-.9-10.9A8 8 0 0 1 26.8 16 6.2 6.2 0 0 1 28.5 29z" fill="#fff"/><text x="20" y="26.5" text-anchor="middle" font-family="Segoe UI,Arial" font-weight="800" font-size="9.5" fill="#2f9e5b">GCS</text>'],
   veeva_vault: ["#f26a21", '<path d="M10.5 12.5 20 29l9.5-16.5" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>'],
   rest: ["#e0762c", '<g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12c-3 0-3.5 1.5-3.5 4v1.5c0 1.5-1 2.5-2.5 2.5 1.5 0 2.5 1 2.5 2.5V24c0 2.5.5 4 3.5 4M24 12c3 0 3.5 1.5 3.5 4v1.5c0 1.5 1 2.5 2.5 2.5-1.5 0-2.5 1-2.5 2.5V24c0 2.5-.5 4-3.5 4"/></g>']
 };
@@ -1521,8 +1628,8 @@ function viewExplorer(_, main) {
      staging table   stg_<system>_<object>        e.g. stg_sf_account, stg_vault_product_v
      load mapping    <table>_to_<target object>   e.g. stg_sf_account_to_account_v
      result tables   <mapping>_load_ready | _load_success | _load_errors                      */
-const SYS_SHORT = {salesforce: "sf", veeva_vault: "vault", sql: "db", csv: "file", rest: "api"};
-const slugId = (v, max = 40) => String(v || "").trim().replace(/^.*\bfrom\s+/i, "").split(/[\s,;]/)[0].replace(/\.csv$/i, "")
+const SYS_SHORT = {salesforce: "sf", veeva_vault: "vault", sql: "db", csv: "file", rest: "api", s3: "s3", azure_blob: "az", gcs: "gcs"};
+const slugId = (v, max = 40) => String(v || "").trim().replace(/^.*\bfrom\s+/i, "").split(/[\s,;]/)[0].replace(/(\.(csv|tsv|txt|jsonl|ndjson|json|parquet))?(\.gz)?$/i, "")
   .replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").toLowerCase().slice(0, max);
 const TABLE_OK = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 function seg(options, value, onchange) {
@@ -2274,13 +2381,67 @@ async function viewTransform(_, main) {
     } catch (e) { st.busy = false; result.replaceChildren(sqlError(e.message)); }
     drawSummary();
   }
+  /* ----- save / open a whole Transform setup: tables, target, field mapping + ƒx conversions, SQL, procedure ----- */
+  let savedName = ""; const savedLbl = h("span", {class: "hint", style: "margin:0"});
+  const drawSetupBar = () => { savedLbl.textContent = savedName ? `Working on saved setup “${savedName}”` : "Not saved yet"; };
+  const capture = () => ({extract_db: dbSel.value, extract_table: tbl.value.trim(), target_conn: tgtSel.value, target_object: tobj.value.trim(), load_table: loadName(),
+    key_column: keyCol.value, method: method.value, limit: limitBox.value, rows: JSON.parse(JSON.stringify(st.rows)), sql: ed.ta.value, proc: edP.ta.value});
+  function saveSetup() {
+    if (!st.rows.length && !ed.ta.value.trim() && !edP.ta.value.trim()) return toast("Nothing to save yet - match the fields or write some SQL first");
+    const nm = h("input", {value: savedName || loadName().replace(/^(inj|rdy)_/, ""), placeholder: "e.g. account_to_vault"}), ds = h("input", {placeholder: "Optional note"});
+    modal("Save transformation", h("div", {}, h("label", {}, "Name"), nm, h("label", {}, "Description"), ds,
+      h("div", {class: "hint"}, "Saves the tables, target, field mapping with its ƒx conversions, the SQL and the procedure, so you can open it again later.")),
+      [{label: "Cancel"}, {label: "Save", primary: true, onclick: async () => {
+        const n = nm.value.trim(); if (!n) { toast("Give it a name"); return true; }
+        try {
+          const exists = (await api("GET", "/api/transformations")).setups.some(x => x.name === n);
+          if (exists && n !== savedName && !confirm(`'${n}' already exists. Replace it?`)) return true;
+          await api("PUT", `/api/transformations/${enc(n)}`, {state: capture(), description: ds.value.trim()}); savedName = n; drawSetupBar(); toast(`Saved '${n}'`);
+        } catch (e) { toast(e.message); return true; } }}]);
+  }
+  async function restore(name) {
+    const r = await api("GET", `/api/transformations/${enc(name)}`), x = r.state || {}, warn = [];
+    const pickConn = (sel, v) => { if (v && [...sel.options].some(o => o.value === v)) { sel.value = v; sel.dispatchEvent(new Event("change")); return true; } warn.push(v || "(none)"); return false; };
+    pickConn(dbSel, x.extract_db); pickConn(tgtSel, x.target_conn);
+    tbl.value = x.extract_table || ""; tobj.value = x.target_object || ""; nameEdited = !!x.load_table; loadIn.value = x.load_table || ""; limitBox.value = x.limit || "";
+    method.set(x.method || "visual"); ed.setSql(x.sql || ""); edP.setSql(x.proc || "");
+    st.rows = x.rows || []; st.filter = ""; st.built = null; st.notes = []; msg.replaceChildren(); result.replaceChildren(); previewBox.replaceChildren();
+    try {
+      if (!tbl.value || !tobj.value) throw new Error("no table or target saved");
+      const d = await api("POST", "/api/draft", {name: "tx_" + (loadName() || "draft"), source_connection: dbSel.value, source_object: tbl.value, target_connection: tgtSel.value, target_object: tobj.value});
+      st.srcCols = d.source_columns; st.tgtFields = d.target_fields;
+    } catch (e) {
+      st.srcCols = [...new Set(st.rows.map(q => q.source).filter(Boolean))]; st.tgtFields = st.rows.map(q => ({name: q.target, required: !!q.required}));
+      st.notes = [`Could not read the table or target right now (${e.message}); showing the saved fields only.`];
+    }
+    keyCol.replaceChildren(...st.srcCols.map(c => h("option", {value: c}, c)));
+    if (x.key_column) { if (![...keyCol.options].some(o => o.value === x.key_column)) keyCol.append(h("option", {value: x.key_column}, x.key_column)); keyCol.value = x.key_column; }
+    savedName = name; drawSetupBar(); drawAll(); objs(dbSel, dlT, hintT); objs(tgtSel, dlO, hintO);
+    if (warn.length) msg.replaceChildren(h("div", {class: "note warn"}, `Connection not found on this server: ${warn.join(", ")}. Pick another one and click “Match fields automatically” if needed.`));
+    toast(`Opened '${name}'`);
+  }
+  async function openSetup() {
+    let list; try { list = (await api("GET", "/api/transformations")).setups; } catch (e) { return toast(e.message); }
+    const body = h("div", {});
+    const draw = () => body.replaceChildren(!list.length ? h("p", {class: "hint"}, "Nothing saved yet. Set up a transformation and click “Save…”.") :
+      h("div", {class: "scroll", style: "max-height:50vh"}, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "From → to", "Method", "Fields", "Saved", ""].map(t => h("th", {}, t)))),
+        h("tbody", {}, list.map(x => h("tr", {}, h("td", {}, h("b", {}, x.name), x.description ? h("div", {class: "hint", style: "margin:0"}, x.description) : null),
+          h("td", {}, `${x.extract_table || "?"} → ${x.target_object || "?"}`), h("td", {}, {visual: "Visual", sql: "SQL", proc: "Procedure"}[x.method] || ""), h("td", {class: "num"}, x.fields ?? ""),
+          h("td", {}, (x.saved || "").replace("T", " ") + (x.saved_by ? ` · ${x.saved_by}` : "")),
+          h("td", {}, h("button", {class: "sm primary", onclick: async () => { try { await restore(x.name); close(); } catch (e) { toast(e.message); } }}, "Open"),
+            h("button", {class: "sm", style: "margin-left:6px", onclick: async () => { if (!confirm(`Delete saved setup '${x.name}'?`)) return;
+              try { await api("DELETE", `/api/transformations/${enc(x.name)}`); list = list.filter(q => q !== x); draw(); } catch (e) { toast(e.message); } }}, "Delete"))))))));
+    draw(); const close = modal("Saved transformations", body, [{label: "Close"}], true);
+  }
+  const setupBar = h("div", {class: "row", style: "align-items:center;gap:8px;margin:0 0 12px"}, h("button", {onclick: openSetup}, "📂 Open saved…"), h("button", {onclick: saveSetup}, "💾 Save…"), savedLbl);
+  drawSetupBar();
   const matchRow = h("div", {class: "row", style: "margin-top:14px"}, matchBtn);
   cards = [stepCard(1, "Extract table", "The raw data you extracted (stg_…)", h("div", {class: "formgrid"}, lab("Database", dbPick), h("div", {}, h("label", {}, "Extract table"), tbl, dlT, hintT))),
     stepCard(2, "Target object", "Tells Transform which fields the Load table needs", h("div", {class: "formgrid"}, lab("Target system", tgtPick), h("div", {}, h("label", {}, "Target object"), tobj, dlO, hintO)), matchRow, msg),
     stepCard(3, "Field mapping & transformations", "Map each target field and transform its value - in the visual editor, in SQL, or with a stored procedure. All three build the same Load table.", h("div", {style: "margin:4px 0 12px"}, method), visual, sqlPane, procPane),
     stepCard(4, "Load table", "Where the transformed, target-ready values are stored",
       h("div", {class: "formgrid"}, h("div", {}, h("label", {}, "Load table name"), loadIn, nameErr), lab("Key column", keyCol)), tm)];
-  main.append(flow, h("div", {class: "cols2"}, h("div", {class: "stack"}, ...cards, term, result, previewBox), h("aside", {}, h("div", {class: "sumbox"}, h("div", {class: "sumbox-h"}, "Transform summary"), summary))));
+  main.append(setupBar, flow, h("div", {class: "cols2"}, h("div", {class: "stack"}, ...cards, term, result, previewBox), h("aside", {}, h("div", {class: "sumbox"}, h("div", {class: "sumbox-h"}, "Transform summary"), summary))));
   autoName(); loadStore(); drawAll();
   await Promise.all([objs(dbSel, dlT, hintT), objs(tgtSel, dlO, hintO)]);
   if (pre && pre.table) tobj.focus();
@@ -2346,9 +2507,12 @@ async function viewRun(_, main) {
     h("button", {onclick: () => start({action: "plan"})}, "Show plan"),
     h("button", {class: "primary", onclick: () => start({action: "run", dry_run: true})}, "Dry run"),
     h("button", {class: "danger", onclick: () => liveConfirm()}, "Live run…"));
-  const elapsed = h("span", {class: "hint"}, "");
+  const elapsed = h("span", {class: "hint"}, ""), prog = h("span", {class: "hint"}, "");
+  let jobId = null;
+  const cancelBtn = h("button", {class: "sm danger", style: "display:none", onclick: async () => {
+    try { await api("POST", `/api/jobs/${jobId}/cancel`, {}); toast("Cancel requested - stops after the current batch"); } catch (e) { toast(e.message); } }}, "Cancel job");
   const lines = () => [...log.children].map(d => d.textContent).join("\n");
-  main.append(buttons, h("div", {class: "toolbar"}, h("b", {}, "Job"), status, elapsed, h("span", {class: "grow"}),
+  main.append(buttons, h("div", {class: "toolbar"}, h("b", {}, "Job"), status, elapsed, prog, cancelBtn, h("span", {class: "grow"}),
     h("label", {}, h("input", {type: "checkbox", onchange: (e) => log.classList.toggle("errs", e.target.checked)}), "Errors & warnings only"),
     h("button", {class: "sm", onclick: async () => { await navigator.clipboard.writeText(lines()); toast("Log copied"); }}, "Copy"),
     h("button", {class: "sm", onclick: () => { const a = h("a", {href: URL.createObjectURL(new Blob([lines()], {type: "text/plain"})), download: "sigcom-job.log"}); a.click(); }}, "Download")), log, result);
@@ -2369,6 +2533,7 @@ async function viewRun(_, main) {
     } catch (e) { toast(e.message); }
   }
   function poll(id) {
+    jobId = id; prog.textContent = "";
     let from = 0, alive = true; const t0 = Date.now();
     const timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); elapsed.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} elapsed`; }, 1000);
     stopPolling = () => { alive = false; clearInterval(timer); };
@@ -2379,7 +2544,12 @@ async function viewRun(_, main) {
         for (const line of j.lines) log.append(h("div", {class: / ERROR /.test(line) || /^ERROR|ABORTED|UNEXPECTED/.test(line) ? "E" : / WARNING /.test(line) || /^WARNING/.test(line) ? "W" : ""}, line));
         if (j.lines.length) log.scrollTop = log.scrollHeight;
         status.className = "badge " + ({done: "ok", running: "warn", queued: "warn"}[j.status] || "err"); status.textContent = `${j.action}: ${j.status}`;
-        if (j.status === "running" || j.status === "queued") return setTimeout(tick, 700);
+        const pg = j.progress || {};
+        if (pg.sent) prog.textContent = `${pg.object}: ${pg.sent.toLocaleString()} sent · ${pg.ok.toLocaleString()} ok · ${pg.failed.toLocaleString()} failed · ${pg.rows_per_sec}/s`;
+        const live = j.status === "running" || j.status === "queued";
+        cancelBtn.style.display = live && j.action === "run" ? "" : "none";
+        cancelBtn.disabled = !!j.cancel_requested;
+        if (live) return setTimeout(tick, 700);
         clearInterval(timer); showResult(j);
       } catch (e) { status.textContent = e.message; }
     })();

@@ -43,4 +43,4 @@ def connector_catalog() -> list[dict]:
             for c in sorted(CONNECTOR_TYPES.values(), key=lambda c: c.label)]
 
 
-from . import csv_files, rest, salesforce, sql, vault  # noqa: E402,F401  (register built-ins)
+from . import cloud_storage, csv_files, rest, salesforce, sql, vault  # noqa: E402,F401  (register built-ins)

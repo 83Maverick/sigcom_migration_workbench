@@ -4,17 +4,19 @@ Source and target systems are resolved per mapping through the :class:`Connectio
 pipeline moves data between any pair of connectors."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .config import ConfigError, ObjectMapping, Settings
 from .connectors import SourceReader, TargetConnector
 from .hub import ConnectionHub, load_plugins
 from .ids import normalize_key
-from .loader import BatchLoader, LoadAborted
+from .loader import BatchLoader, LoadAborted, LoadCancelled
 from .loader_export import export_loader_files
 from .reporting import CsvSink, ObjectStats, format_summary, write_summary
 from .reports import export_target_errors, export_target_success
@@ -45,8 +47,13 @@ class MigrationPipeline:
     def __init__(self, settings: Settings, mappings: list[ObjectMapping], *, dry_run: bool = False,
                  only: Optional[list[str]] = None, resume: bool = False,
                  client: Optional[TargetConnector] = None, run_id: Optional[str] = None,
-                 hub: Optional[ConnectionHub] = None, results_connection: Optional[str] = None):
-        """``client`` forces one target connector for every mapping (tests, embedding)."""
+                 hub: Optional[ConnectionHub] = None, results_connection: Optional[str] = None,
+                 progress: Optional[Callable[[dict], None]] = None,
+                 cancelled: Optional[Callable[[], bool]] = None):
+        """``client`` forces one target connector for every mapping (tests, embedding).
+        ``progress(info)`` is called after every batch; ``cancelled()`` is polled before each one."""
+        self.progress_cb = progress
+        self.cancelled = cancelled
         self.settings = settings
         self.run = settings.run
         self.dry_run = dry_run
@@ -90,8 +97,8 @@ class MigrationPipeline:
                     if obj.deferred_fields:
                         self._deferred_pass(obj, stats)
                     stats.status = "COMPLETED_WITH_ERRORS" if stats.has_errors else "OK"
-                except LoadAborted:
-                    stats.status = "ABORTED"
+                except LoadAborted as exc:
+                    stats.status = "CANCELLED" if isinstance(exc, LoadCancelled) else "ABORTED"
                     raise
                 finally:
                     stats.seconds = round(time.time() - started, 1)
@@ -121,7 +128,22 @@ class MigrationPipeline:
             max_batch_bytes=self.run.max_batch_bytes,
             max_consecutive_failed_batches=self.run.max_consecutive_failed_batches,
             results_path=self.out_dir / f"{obj.name}{suffix}_results.json",
-            record_xref=record_xref)
+            record_xref=record_xref,
+            max_error_percent=self.run.max_error_percent, max_errors=self.run.max_errors,
+            error_check_min_rows=self.run.error_check_min_rows, retry_attempts=self.run.retry_attempts,
+            progress=self._on_progress, cancelled=self.cancelled)
+
+    def _on_progress(self, info: dict) -> None:
+        """Checkpoint for monitoring: output/<run>/progress.json is replaced atomically after every batch."""
+        info = {**info, "run_id": self.run_id, "updated": datetime.now().isoformat(timespec="seconds")}
+        tmp = self.out_dir / "progress.json.tmp"
+        try:
+            tmp.write_text(json.dumps(info), encoding="utf-8")
+            os.replace(tmp, self.out_dir / "progress.json")
+        except OSError:
+            pass
+        if self.progress_cb:
+            self.progress_cb(info)
 
     def _primary_pass(self, obj: ObjectMapping, stats: ObjectStats) -> None:
         log.info("[%s] %s -> %s (%s)", obj.name, obj.source_object, obj.target_object, obj.operation)
@@ -259,7 +281,7 @@ class MigrationPipeline:
             if self.run.target_reports:
                 for obj in self.objects:
                     try:
-                        export_target_success(self._targets[obj.name], [obj], self.out_dir)
+                        export_target_success(self._targets[obj.name], [obj], self.out_dir, self.run.readback_max)
                     except Exception as exc:  # read-back failures must not abort the run
                         log.warning("[%s] Could not write target success report: %s", obj.name, exc)
                 try:

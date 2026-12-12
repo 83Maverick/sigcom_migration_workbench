@@ -25,12 +25,17 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration
 | **Salesforce** | yes | yes | REST API. Source reads an sObject or any SOQL query (relationship columns such as `RecordType.Name` work). Target uses sObject Collections (200/call) for create, update and external-ID upsert. Auth: access token, or OAuth client credentials / password flow. |
 | **Veeva Vault** | yes | yes | Source reads an object or any VQL `SELECT` (paged). Target: bulk object create / upsert (`idParam`) / update in 500-record batches, Record Migration Mode, No-Triggers, API access token or username/password, burst-limit throttling, metadata + picklist validation. |
 | **Generic REST API** | yes | yes | Any JSON API (HubSpot, Dynamics 365, Zoho, Pipedrive ...). You describe base URL, auth, paging (next-URL / page / offset), the records path and how create/update calls look - no code. |
+| **Amazon S3** | yes | yes | Files in a bucket (also S3-compatible storage such as MinIO via *Custom endpoint*). Credentials: access key + secret, or leave empty to use the machine's AWS profile / environment / IAM role. Needs `pip install boto3`. |
+| **Azure Blob Storage** | yes | yes | Files in a container (ADLS Gen2 accounts work too). Auth: connection string, or account name + key / SAS token. Needs `pip install azure-storage-blob`. |
+| **Google Cloud Storage** | yes | yes | Files in a bucket. Auth: path to a service-account key file, or leave empty for Application Default Credentials. Needs `pip install google-cloud-storage`. |
 
 Need another system? Write one class and `@register_connector` it (see
 [Adding a connector](#adding-a-connector)).
 
 Database drivers are separate installs: `psycopg2-binary` (PostgreSQL), `pymysql` (MySQL),
 `pyodbc` (SQL Server), `oracledb` (Oracle). SQLite needs nothing.
+
+**Cloud storage connectors (S3 / Azure / GCS).** As a **source** they list the files under the connection's *Folder (prefix)* and read `.csv .tsv .txt`, `.json` (a list of objects), `.jsonl/.ndjson` and `.parquet` (needs `pip install pyarrow`), each optionally gzipped (`.gz`). Nested JSON values are stored as JSON text. As a **target** they write one `csv` (default) or `jsonl` file per object, replacing it or appending (*Overwrite files on first write*). The cloud SDKs are optional: `pip install -r requirements-cloud.txt` (or just the one you use); SMW starts without them and says which package is missing. Files are downloaded to a temp file before reading, so very large files need local disk space.
 
 ## Features
 
@@ -69,6 +74,7 @@ The pipeline works with two tables: the **Extract table** (`stg_*`, raw source v
 
 1. **Extract** (UI: *Extract*) - copy source data into the Extract table.
 2. **Transform** (UI: *Transform*) - build the Load table from the Extract table with **Visual rules** (source column, fixed value or ƒx conversions per target field), with **SQL** (`CREATE TABLE ... AS SELECT`) or with a **stored procedure** (created and called from the page). *Generate from rules* writes the equivalent SQL or procedure, and the page shows whether the script is still in sync with the field rules. Rows failing a rule are written to `<load table>_rejects` with the reason.
+   Use **Save…** / **Open saved…** at the top of the Transform page to keep a whole setup (tables, target, field mapping with its ƒx conversions, SQL and procedure) under a name and reopen it later; saved setups are files in `config/transformations/` and are shared by everyone who signs in.
 3. **Load** (UI: *Load*) - send the Load table to the target object; its columns already match the target fields.
 4. **Results** - on the Load page (or Batch Run) choose *Also write results to database* (or set `run.results_connection` in `sigcom.yaml`, optional `run.results_prefix`). Each run appends to
    `<mapping>_load_ready` (what was sent), `<mapping>_load_success` (source id -> target id) and `<mapping>_load_errors` (stage, row, error type/field/message), tagged with `_run_id`.
@@ -132,7 +138,7 @@ The server listens on `127.0.0.1` only, rejects non-loopback `Host` headers, and
 `X-Sigcom-UI` header on every write. Users **sign in** with local accounts (the first visit creates the
 administrator; admins add users under *Users*). Passwords are stored as salted scrypt hashes in
 `config/users.json` (gitignored); every sign-in, user or connection change and job is recorded in
-`output/audit_log.jsonl` and shown under *Results → Activity*. Sign-in is not encryption: still keep it on
+`output/audit_log.jsonl` and shown under *Results → Activity*. Admins manage people under *Users* (name, email, role, enable/disable, reset password with "must change at next sign-in", per-user activity); everyone has a *My account* page (profile, password, own recent activity) and a welcome strip on the Pipeline home. Sign-in is not encryption: still keep it on
 `127.0.0.1`, an SSH tunnel or an HTTPS reverse proxy.
 
 ## Project layout
@@ -235,7 +241,8 @@ Exit codes: `0` clean, `1` finished with rejected/failed rows, `2` configuration
 | `<obj>_rejected.csv` | Source rows that failed filters/transforms/validation, with the reason |
 | `<obj>_target_success.csv` | **Target-generated** success report: every accepted record read back from the target |
 | `<obj>_target_errors.csv` | **Target-generated** error report: the target's own error type, field and message |
-| `<obj>_results.json` | Raw target responses (the source for the two reports above) |
+| `<obj>_results.jsonl` | Raw target responses, one JSON line per row, written after every batch (the source for the two reports above; older runs have `_results.json`) |
+| `progress.json` | Live checkpoint of the load: rows sent / ok / failed, rows per second |
 | `<obj>_deferred_*.csv` | Payload and results of the second (self-lookup) pass |
 | `loaders/*.csv` | Load-ready CSVs of everything the target accepted (for bulk-import tools) |
 | `run_summary.json`, `migration.log` | Counts per object (with a balance check) and full log |
@@ -246,6 +253,24 @@ read-back (`_target_success.csv`) are skipped for targets that cannot read recor
 
 > Runs made by older versions keep their old file names (`*_veeva_success.csv`,
 > `*_vault_results.json`). They are still browsable in the UI; re-run to regenerate the new reports.
+
+### Loading large volumes
+
+Rows are sent in batches (`run.batch_size`, capped by what the target accepts per request; also
+capped by `max_batch_bytes`). Results are written to disk after every batch, so memory stays flat
+and an interrupted run keeps everything it finished (`--resume` skips those rows). Settings under `run:`
+
+| Setting | Default | Effect |
+|---|---|---|
+| `max_error_percent` | `0` (off) | Stop the load when more than this % of rows sent were rejected (checked once `error_check_min_rows`, default 100, rows were sent) |
+| `max_errors` | `0` (off) | Stop after this many rejected rows |
+| `max_consecutive_failed_batches` | `3` | Stop after this many batches in a row that failed completely |
+| `retry_attempts` | `3` | Retries with back-off for a batch that failed with a temporary error (upsert/update only - a retried `create` could duplicate records) |
+| `readback_max` | `5000` | Cap on records read back per object for `_target_success.csv` (one API call each; `0` = all). The full source-id -> target-id list is always in `_load_success` |
+
+A batch the target rejects outright is split in half until the bad rows are isolated, so one bad
+record does not fail its neighbours. In the web UI, a running load shows live progress and a
+**Cancel job** button (stops after the current batch; rows already sent stay loaded and recorded).
 
 ## Mapping reference
 

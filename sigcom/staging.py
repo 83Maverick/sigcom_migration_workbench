@@ -19,11 +19,11 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from .connectors.sql import SqlConnector, _sa, _to_text
 from .errors import ConnectorError
-from .reports import SUCCESS_STATUSES, _flat_errors, read_results
+from .reports import SUCCESS_STATUSES, _flat_errors, iter_results
 
 log = logging.getLogger(__name__)
 
@@ -155,29 +155,67 @@ def _read_csv(path: Path) -> tuple[list[str], list[dict]]:
         return list(reader.fieldnames or []), list(reader)
 
 
-def load_outcomes(obj, out_dir: Path, run_id: str) -> tuple[list[dict], list[dict]]:
-    """What happened to each source row of one mapping in a finished run: (successes, errors)."""
-    out_dir, ok, errs = Path(out_dir), [], []
-    if not run_id.endswith("_dryrun"):
-        for r in read_results(out_dir / f"{obj.name}_results.json"):
-            if r.get("responseStatus") in SUCCESS_STATUSES:
-                ok.append({"_run_id": run_id, "_source_id": r.get("_source_id"),
-                           "target_id": (r.get("data") or {}).get("id"),
-                           "response_status": r.get("responseStatus")})
+CHUNK = 5000   # rows per database write when publishing results
+
+
+def _csv_header(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh).fieldnames or [])
+
+
+def _iter_csv(path: Path) -> Iterator[dict]:
+    if path.is_file():
+        with path.open(newline="", encoding="utf-8") as fh:
+            yield from csv.DictReader(fh)
+
+
+def write_stream(conn: SqlConnector, table_name: str, columns: list[str], rows: Iterable[dict],
+                 chunk: int = CHUNK) -> int:
+    """Like :func:`write_rows`, but pulls from an iterator and inserts ``chunk`` rows at a time."""
+    total, buf = 0, []
+    for row in rows:
+        buf.append(row)
+        if len(buf) >= chunk:
+            total += write_rows(conn, table_name, columns, buf)
+            buf = []
+    return total + write_rows(conn, table_name, columns, buf)
+
+
+def iter_successes(obj, out_dir: Path, run_id: str) -> Iterator[dict]:
+    """Rows the target accepted (never for a dry run)."""
+    if run_id.endswith("_dryrun"):
+        return
+    for r in iter_results(Path(out_dir) / f"{obj.name}_results.json"):
+        if r.get("responseStatus") in SUCCESS_STATUSES:
+            yield {"_run_id": run_id, "_source_id": r.get("_source_id"),
+                   "target_id": (r.get("data") or {}).get("id"),
+                   "response_status": r.get("responseStatus")}
+
+
+def iter_errors(obj, out_dir: Path, run_id: str) -> Iterator[dict]:
+    """Rows rejected locally (validation / transform) and by the target, streamed from disk."""
+    out_dir = Path(out_dir)
     for suffix, stage in (("", "TRANSFORM"), ("_deferred", "DEFERRED_TRANSFORM")):
-        _, rej = _read_csv(out_dir / f"{obj.name}{suffix}_rejected.csv")
-        errs += [{"_run_id": run_id, "_stage": stage, "_row": r.get("_row"),
-                  "_source_id": r.get(obj.source_key) or r.get(obj.source_key.lower()),
-                  "_error_message": r.get("_errors")} for r in rej]
+        for r in _iter_csv(out_dir / f"{obj.name}{suffix}_rejected.csv"):
+            yield {"_run_id": run_id, "_stage": stage, "_row": r.get("_row"),
+                   "_source_id": r.get(obj.source_key) or r.get(obj.source_key.lower()),
+                   "_error_message": r.get("_errors")}
     for suffix in ("", "_deferred"):
-        for r in read_results(out_dir / f"{obj.name}{suffix}_results.json"):
+        for r in iter_results(out_dir / f"{obj.name}{suffix}_results.json"):
             if r.get("responseStatus") in SUCCESS_STATUSES:
                 continue
             etype, efield, emsg = _flat_errors(r.get("errors") or [])
-            errs.append({"_run_id": run_id, "_stage": "TARGET" if not suffix else "DEFERRED_TARGET",
-                         "_row": r.get("_row"), "_source_id": r.get("_source_id"),
-                         "_error_type": etype, "_error_field": efield, "_error_message": emsg})
-    return ok, errs
+            yield {"_run_id": run_id, "_stage": "TARGET" if not suffix else "DEFERRED_TARGET",
+                   "_row": r.get("_row"), "_source_id": r.get("_source_id"),
+                   "_error_type": etype, "_error_field": efield, "_error_message": emsg}
+
+
+def load_outcomes(obj, out_dir: Path, run_id: str) -> tuple[list[dict], list[dict]]:
+    """What happened to each source row of one mapping in a finished run: (successes, errors).
+    Lists, for small runs and callers that need both; the publishers below stream instead."""
+    return list(iter_successes(obj, out_dir, run_id)), list(iter_errors(obj, out_dir, run_id))
 
 
 LOAD_STATUS, TARGET_ID, LOAD_ERROR, LOAD_RUN, LOADED_AT = "_load_status", "_target_id", "_load_error", "_load_run_id", "_loaded_at"
@@ -199,29 +237,53 @@ def write_back_status(conn, obj, out_dir: Path, run_id: str) -> int:
     key = have.get(obj.source_key.lower())
     if not key:
         return 0
-    ok, errs = load_outcomes(obj, out_dir, run_id)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    outcome: dict[str, dict] = {}
-    for r in errs:              # a row can fail locally and never reach the target; keep the first reason
-        if r.get("_source_id") not in (None, ""):
-            outcome.setdefault(str(r["_source_id"]), {"s": "failed", "t": None, "e": str(r.get("_error_message") or "")[:1000]})
-    for r in ok:
-        if r.get("_source_id") not in (None, ""):
-            outcome[str(r["_source_id"])] = {"s": "success", "t": None if r.get("target_id") is None else str(r["target_id"]), "e": None}
-    if not outcome:
-        return 0
     quote = engine.dialect.identifier_preparer.quote
     qualified = f"{quote(schema) + '.' if schema else ''}{quote(table)}"
+    # a row can fail locally and never reach the target; keep the first reason, but a success wins
+    outcome: dict[str, tuple] = {}
+    for r in iter_errors(obj, out_dir, run_id):
+        if r.get("_source_id") not in (None, ""):
+            outcome.setdefault(str(r["_source_id"]), ("failed", None, str(r.get("_error_message") or "")[:1000]))
+    for r in iter_successes(obj, out_dir, run_id):
+        if r.get("_source_id") not in (None, ""):
+            outcome[str(r["_source_id"])] = ("success", None if r.get("target_id") is None else str(r["target_id"]), None)
+    if not outcome:
+        return 0
     with engine.begin() as db:
         for c in (LOAD_STATUS, TARGET_ID, LOAD_ERROR, LOAD_RUN, LOADED_AT):
             if c.lower() not in have:
                 db.exec_driver_sql(f"ALTER TABLE {qualified} ADD COLUMN {quote(c)} TEXT")
                 have[c.lower()] = c
-        stmt = sa.text(f"UPDATE {qualified} SET {quote(have[LOAD_STATUS])} = :s, {quote(have[TARGET_ID])} = :t, "
-                       f"{quote(have[LOAD_ERROR])} = :e, {quote(have[LOAD_RUN])} = :r, {quote(have[LOADED_AT])} = :a "
-                       f"WHERE {quote(key)} = :k")
-        db.execute(stmt, [{"s": v["s"], "t": v["t"], "e": v["e"], "r": run_id, "a": stamp, "k": k} for k, v in outcome.items()])
+    _ensure_key_index(engine, schema, qualified, table, key, quote)
+    stmt = sa.text(f"UPDATE {qualified} SET {quote(have[LOAD_STATUS])} = :s, {quote(have[TARGET_ID])} = :t, "
+                   f"{quote(have[LOAD_ERROR])} = :e, {quote(have[LOAD_RUN])} = :r, {quote(have[LOADED_AT])} = :a "
+                   f"WHERE {quote(key)} = :k")
+    items = list(outcome.items())
+    for i in range(0, len(items), CHUNK):       # one short transaction per chunk, not one huge one
+        with engine.begin() as db:
+            db.execute(stmt, [{"s": v[0], "t": v[1], "e": v[2], "r": run_id, "a": stamp, "k": k}
+                              for k, v in items[i:i + CHUNK]])
     return len(outcome)
+
+
+def _ensure_key_index(engine, schema, qualified: str, table: str, key: str, quote) -> None:
+    """The write-back matches rows on the key column; without an index that is one full table scan per row."""
+    sa = _sa()
+    try:
+        insp = sa.inspect(engine)
+        for ix in insp.get_indexes(table, schema=schema):
+            if ix.get("column_names") and ix["column_names"][0].lower() == key.lower():
+                return
+    except Exception:
+        pass
+    name = re.sub(r"[^A-Za-z0-9_]", "_", f"ix_smw_{table}_{key}")[:60]
+    try:
+        with engine.begin() as db:
+            db.exec_driver_sql(f"CREATE INDEX {quote(name)} ON {qualified} ({quote(key)})")
+        log.info("Created index %s on %s(%s) to speed up the status write-back", name, table, key)
+    except Exception as exc:     # already exists, or no permission: the update still works, only slower
+        log.debug("Could not create index on %s(%s): %s", table, key, exc)
 
 
 def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str = "") -> dict[str, int]:
@@ -233,21 +295,22 @@ def publish_results(conn, objects: list, out_dir: Path, run_id: str, prefix: str
         base = f"{prefix}{_safe(obj.name)}"
 
         # 1. load-ready: exactly what was (or, for a dry run, would be) sent to the target
-        cols, rows = _read_csv(out_dir / f"{obj.name}_transformed.csv")
-        if rows:
-            ready_cols = ["_run_id"] + cols
-            written[f"{base}_load_ready"] = write_rows(
-                sql, f"{base}_load_ready", ready_cols, [{"_run_id": run_id, **r} for r in rows])
-
-        ok, errs = load_outcomes(obj, out_dir, run_id)
+        cols = _csv_header(out_dir / f"{obj.name}_transformed.csv")
+        if cols:
+            n = write_stream(sql, f"{base}_load_ready", ["_run_id"] + cols,
+                             ({"_run_id": run_id, **r} for r in _iter_csv(out_dir / f"{obj.name}_transformed.csv")))
+            if n:
+                written[f"{base}_load_ready"] = n
 
         # 2. success: source id -> target id (live runs only)
-        if ok and not dry:
-            written[f"{base}_load_success"] = write_rows(sql, f"{base}_load_success", SUCCESS_COLUMNS, ok)
+        n = write_stream(sql, f"{base}_load_success", SUCCESS_COLUMNS, iter_successes(obj, out_dir, run_id))
+        if n:
+            written[f"{base}_load_success"] = n
 
         # 3. errors: local rejects (validation/transform) and the target's own error messages
-        if errs:
-            written[f"{base}_load_errors"] = write_rows(sql, f"{base}_load_errors", ERROR_COLUMNS, errs)
+        n = write_stream(sql, f"{base}_load_errors", ERROR_COLUMNS, iter_errors(obj, out_dir, run_id))
+        if n:
+            written[f"{base}_load_errors"] = n
 
     for table, n in written.items():
         log.info("Results written to %s: %s (%d row(s))", conn.name, table, n)
@@ -495,7 +558,7 @@ def report_rows(conn, kind: str) -> tuple[list[str], list[dict]]:
         out = []
         for t in sorted(tables):
             cols = [c["name"] for c in insp.get_columns(t, schema=sql.schema)]
-            if EXTRACT_MARK not in cols:
+            if EXTRACT_MARK not in cols or BUILD_MARK in cols:   # load tables are not extracts
                 continue
             n, first, last = fetch(f'SELECT COUNT(*), MIN({quote(EXTRACT_MARK)}), MAX({quote(EXTRACT_MARK)}) FROM {q(t)}')[0]
             row = {"extracted_at": (last or "")[:19].replace("T", " "), "table": t, "rows": n}
@@ -533,7 +596,8 @@ def extract_tables(conn) -> list[str]:
     sql = _sql_connector(conn)
     insp = _sa().inspect(sql.engine)
     return sorted(t for t in insp.get_table_names(schema=sql.schema)
-                  if EXTRACT_MARK in {c["name"] for c in insp.get_columns(t, schema=sql.schema)})
+                  if (lambda cs: EXTRACT_MARK in cs and BUILD_MARK not in cs)(
+                      {c["name"] for c in insp.get_columns(t, schema=sql.schema)}))
 
 
 def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], list[dict]]:
@@ -559,15 +623,22 @@ def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], lis
 
 
 def table_kinds(conn) -> dict[str, str]:
-    """Which tables were made by an extract ("ext") or a transform ("load"), judged by their marker column
-    rather than their name, so a table called e.g. tgt_vault_application_v is still recognised."""
+    """Which tables are extracts ("ext") or load tables ("load"). The name prefix decides (``stg_`` = extract,
+    ``inj_`` = load); a table with neither prefix is judged by its marker column instead."""
     sql = _sql_connector(conn)
     insp = _sa().inspect(sql.engine)
     out = {}
     for t in insp.get_table_names(schema=sql.schema):
-        cols = {c["name"] for c in insp.get_columns(t, schema=sql.schema)}
-        if EXTRACT_MARK in cols:
+        low = t.lower()
+        if low.startswith("stg_"):
             out[t] = "ext"
-        elif BUILD_MARK in cols and not t.endswith("_rejects"):
+        elif low.startswith(("inj_", "rdy_")):
             out[t] = "load"
+        else:
+            cols = {c["name"] for c in insp.get_columns(t, schema=sql.schema)}
+            if BUILD_MARK in cols:
+                if not t.endswith("_rejects"):
+                    out[t] = "load"
+            elif EXTRACT_MARK in cols:
+                out[t] = "ext"
     return out

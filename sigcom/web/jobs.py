@@ -18,7 +18,7 @@ from typing import Optional
 from ..config import load_mappings, load_settings
 from ..errors import ConfigError, ConnectorError
 from ..hub import ConnectionHub, load_plugins
-from ..loader import LoadAborted
+from ..loader import LoadAborted, LoadCancelled
 from ..pipeline import MigrationPipeline, select_objects
 
 log = logging.getLogger("sigcom.web")
@@ -49,6 +49,8 @@ class Job:
         self.started = time.time()
         self.user = ""
         self.finished: Optional[float] = None
+        self.progress: dict = {}        # latest per-batch load progress (rows sent, rate ...)
+        self.cancel_requested = False
         self._lock = threading.Lock()
 
     def add_line(self, line: str) -> None:
@@ -60,7 +62,8 @@ class Job:
             lines = self.lines[since:]
         return {"id": self.id, "action": self.action, "status": self.status, "exit_code": self.exit_code,
                 "lines": lines, "next": since + len(lines), "result": self.result,
-                "params": self.params, "started": self.started, "finished": self.finished, "user": self.user}
+                "params": self.params, "started": self.started, "finished": self.finished, "user": self.user,
+                "progress": self.progress, "cancel_requested": self.cancel_requested}
 
 
 class JobManager:
@@ -88,6 +91,18 @@ class JobManager:
         threading.Thread(target=self._work, args=(job,), daemon=True, name=f"job-{job.id}").start()
         return job
 
+    def cancel(self, job_id: str, user: str = "") -> Job:
+        """Ask a running job to stop after its current batch (rows already sent stay loaded and are recorded)."""
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise ConfigError("job not found")
+        if job.status not in ("queued", "running"):
+            raise ConfigError("job is not running")
+        job.cancel_requested = True
+        job.add_line("Cancel requested - stopping after the current batch...")
+        self.audit(user, f"{job.action}_cancel_requested", self._describe(job))
+        return job
+
     # ------------------------------------------------------------------ worker
     def _work(self, job: Job) -> None:
         handler = _Capture(job, threading.get_ident())
@@ -98,7 +113,7 @@ class JobManager:
             job.exit_code = getattr(self, f"_{job.action}")(job, job.params)
             job.status = "done" if job.exit_code in (0, 1) else "failed"
         except LoadAborted as exc:
-            job.add_line(f"ABORTED: {exc}")
+            job.add_line(f"{'CANCELLED' if isinstance(exc, LoadCancelled) else 'ABORTED'}: {exc}")
             job.exit_code, job.status = 3, "aborted"
         except (ConfigError, ConnectorError) as exc:
             job.add_line(f"ERROR: {exc}")
@@ -229,7 +244,9 @@ class JobManager:
         objects = [o.name for o in select_objects(mappings, p.get("objects"))]
         pipeline = MigrationPipeline(settings, mappings, dry_run=dry, only=objects,
                                      resume=bool(p.get("resume")), run_id=run_id,
-                                     results_connection=p.get("results_connection") or None)
+                                     results_connection=p.get("results_connection") or None,
+                                     progress=lambda info: setattr(job, "progress", info),
+                                     cancelled=lambda: job.cancel_requested)
         file_handler = logging.FileHandler(pipeline.out_dir / "migration.log", encoding="utf-8")
         file_handler.setFormatter(logging.Formatter(FORMAT))
         capture_thread = threading.get_ident()

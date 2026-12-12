@@ -107,6 +107,15 @@ class App(ToolsMixin):
         self.auth = Auth(base / "users.json", out_dir / "audit_log.jsonl")
         self.jobs.audit = self.auth.audit
 
+    def _user_view(self) -> Optional[dict]:
+        u = authmod.current_user()
+        if not u:
+            return None
+        try:
+            return {**u, **{k: v for k, v in self.auth.profile(u["username"]).items() if k in ("full_name", "email")}}
+        except AuthError:
+            return u
+
     def audit(self, action: str, detail: str = "") -> None:
         self.auth.audit(authmod.current_name(), action, detail)
 
@@ -117,15 +126,31 @@ class App(ToolsMixin):
 
     def users_create(self, body: dict) -> dict:
         self.require_admin()
-        u = self.auth.create_user(str(body.get("username") or ""), str(body.get("password") or ""), str(body.get("role") or "user"))
+        u = self.auth.create_user(str(body.get("username") or ""), str(body.get("password") or ""), str(body.get("role") or "user"),
+                                  str(body.get("full_name") or ""), str(body.get("email") or ""), bool(body.get("must_change")))
         self.audit("user_created", f"{u['username']} ({u['role']})")
         return u
 
     def users_update(self, name: str, body: dict) -> dict:
         self.require_admin()
-        u = self.auth.update_user(name, role=body.get("role") or None, password=body.get("password") or None)
-        self.audit("user_updated", f"{name}: " + ", ".join(k for k in ("role", "password") if body.get(k)))
+        u = self.auth.update_user(name, role=body.get("role") or None, password=body.get("password") or None,
+                                  full_name=body.get("full_name"), email=body.get("email"), disabled=body.get("disabled"),
+                                  must_change=body.get("must_change"), acting=authmod.current_name())
+        changed = [k for k in ("role", "password", "full_name", "email", "disabled", "must_change") if body.get(k) is not None and body.get(k) != ""]
+        self.audit("user_updated", f"{name}: " + ", ".join(changed) + (" (account " + ("disabled" if body.get("disabled") else "enabled") + ")" if "disabled" in body else ""))
         return u
+
+    def me(self) -> dict:
+        u = authmod.current_user()
+        if not u:
+            raise ApiError("Sign in to continue", 401)
+        return self.auth.profile(u["username"])
+
+    def me_update(self, body: dict) -> dict:
+        u = authmod.current_user()
+        out = self.auth.update_profile(u["username"], body.get("full_name"), body.get("email"))
+        self.audit("profile_updated", "")
+        return out
 
     def users_delete(self, name: str) -> dict:
         self.require_admin()
@@ -212,7 +237,7 @@ class App(ToolsMixin):
             "mappings": [self.mapping_summary(n, i) for n, i in files.items()],
             "transforms": sorted(REGISTRY),
             "output_dir": str(settings.run.output_dir),
-            "user": authmod.current_user(),
+            "user": self._user_view(),
         }
 
     # -- connections
@@ -444,6 +469,12 @@ class App(ToolsMixin):
         except ConfigError as exc:
             raise ApiError(str(exc), 409) from None
 
+    def cancel_job(self, job_id: str) -> dict:
+        try:
+            return self.jobs.cancel(job_id, authmod.current_name()).snapshot()
+        except ConfigError as exc:
+            raise ApiError(str(exc), 409) from None
+
     def get_job(self, job_id: str, since: int) -> dict:
         job = self.jobs.jobs.get(job_id)
         if job is None:
@@ -564,6 +595,8 @@ def build_routes(app: App) -> list[Route]:
         R("GET", r"/api/state", lambda m, q, b: app.state()),
         R("PUT", r"/api/connections/([^/]+)", lambda m, q, b: app.save_connection_audited(m[0], b)),
         R("DELETE", r"/api/connections/([^/]+)", lambda m, q, b: app.delete_connection_audited(m[0])),
+        R("GET", r"/api/me", lambda m, q, b: app.me()),
+        R("PUT", r"/api/me", lambda m, q, b: app.me_update(b)),
         R("GET", r"/api/users", lambda m, q, b: app.users_list()),
         R("POST", r"/api/users", lambda m, q, b: app.users_create(b)),
         R("PUT", r"/api/users/([^/]+)", lambda m, q, b: app.users_update(m[0], b)),
@@ -580,6 +613,10 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/fieldmap", lambda m, q, b: app.field_map(b)),
         R("POST", r"/api/lov", lambda m, q, b: app.lov(b)),
         R("POST", r"/api/transform/preview", lambda m, q, b: app.preview_transform(b)),
+        R("GET", r"/api/transformations", lambda m, q, b: app.list_setups()),
+        R("GET", r"/api/transformations/([^/]+)", lambda m, q, b: app.get_setup(m[0])),
+        R("PUT", r"/api/transformations/([^/]+)", lambda m, q, b: app.save_setup(m[0], b)),
+        R("DELETE", r"/api/transformations/([^/]+)", lambda m, q, b: app.delete_setup(m[0])),
         R("GET", r"/api/templates", lambda m, q, b: app.list_templates()),
         R("GET", r"/api/templates/([^/]+)", lambda m, q, b: app.get_template(m[0])),
         R("PUT", r"/api/templates/([^/]+)", lambda m, q, b: app.save_template(m[0], b)),
@@ -588,6 +625,7 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/mapping/render", lambda m, q, b: {"text": render_yaml(b.get("mapping") or {})}),
         R("POST", r"/api/mapping/parse", lambda m, q, b: _parse_text(b)),
         R("POST", r"/api/jobs", lambda m, q, b: app.start_job(b)),
+        R("POST", r"/api/jobs/([a-f0-9]+)/cancel", lambda m, q, b: app.cancel_job(m[0])),
         R("GET", r"/api/jobs/([a-f0-9]+)", lambda m, q, b: app.get_job(m[0], int((q.get("from") or ["0"])[0]))),
         R("GET", r"/api/jobs", lambda m, q, b: {"current": (app.jobs.current().snapshot() if app.jobs.current() else None)}),
         R("GET", r"/api/report", lambda m, q, b: app.report(q)),
@@ -657,6 +695,8 @@ def make_handler(app: App, port: int):
                     return self._auth_route(method, path, token, user)
                 if not public and user is None:
                     return self._json(401, {"error": "Sign in to continue", "auth": True})
+                if user and user.get("must_change") and not public and path not in ("/api/state", "/api/me"):
+                    return self._json(403, {"error": "Choose a new password before you continue.", "must_change": True})
                 if method == "GET" and path in ("/", "/index.html"):
                     return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
                 if method == "GET" and (m := re.match(r"^/brands/([a-z0-9_-]+\.(?:svg|png))$", path)):
@@ -715,7 +755,7 @@ def make_handler(app: App, port: int):
                     u = app.auth.create_user(str(body.get("username") or ""), str(body.get("password") or ""), "admin")
                     tok, _ = app.auth.login(u["username"], str(body.get("password") or ""), self.client_address[0])
                     app.auth.audit(u["username"], "setup", "first administrator created")
-                    return ok({"user": {"username": u["username"], "role": u["role"]}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
+                    return ok({"user": {"username": u["username"], "role": u["role"], "must_change": bool(u.get("must_change"))}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
                 if method == "POST" and path == "/api/auth/login":
                     name = str(body.get("username") or "")
                     try:
@@ -724,7 +764,7 @@ def make_handler(app: App, port: int):
                         app.auth.audit(name, "login_failed", str(exc))
                         raise
                     app.auth.audit(u["username"], "login", "")
-                    return ok({"user": {"username": u["username"], "role": u["role"]}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
+                    return ok({"user": {"username": u["username"], "role": u["role"], "must_change": bool(u.get("must_change"))}}, cookie(tok, authmod.SESSION_IDLE_SECONDS))
                 if method == "POST" and path == "/api/auth/logout":
                     app.auth.logout(token)
                     if user:

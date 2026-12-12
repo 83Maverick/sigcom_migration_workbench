@@ -6,6 +6,7 @@ These are mixed into the web ``App``; they only need ``self._connector``, ``self
 from __future__ import annotations
 
 import datetime as _dt
+import json
 from pathlib import Path
 from typing import Any, Optional
 
@@ -237,6 +238,67 @@ class ToolsMixin:
                 return {"steps": steps, "error": str(exc), "output": None}
             steps.append({"transform": item[0], "output": current})
         return {"steps": steps, "output": current, "error": None}
+
+    # ------------------------------------------------------------------ saved transformations
+    # A saved setup of the Transform page: tables, target, field mapping with its conversions, SQL / procedure text.
+    def _setups_dir(self) -> Path:
+        return Path(self.settings_path).parent / "transformations"
+
+    def _setup_path(self, name: str) -> Path:
+        if not valid_name(name):
+            raise ToolError("name may only use letters, digits, '_', '-' and '.'")
+        return self._setups_dir() / f"{name}.json"
+
+    def list_setups(self) -> dict:
+        out = []
+        for path in sorted(self._setups_dir().glob("*.json"), key=lambda p: p.stem.lower()):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                st = doc.get("state") or {}
+                out.append({"name": path.stem, "description": doc.get("description", ""), "saved": doc.get("saved", ""),
+                            "saved_by": doc.get("saved_by", ""), "extract_table": st.get("extract_table", ""),
+                            "target_object": st.get("target_object", ""), "method": st.get("method", ""),
+                            "fields": len([r for r in st.get("rows") or [] if r.get("source") or r.get("constant") not in (None, "")])})
+            except (OSError, ValueError, AttributeError):
+                out.append({"name": path.stem, "description": "(unreadable file)"})
+        return {"setups": out}
+
+    def get_setup(self, name: str) -> dict:
+        path = self._setup_path(name)
+        if not path.is_file():
+            raise ToolError(f"saved setup '{name}' not found", 404)
+        try:
+            return {"name": name, **json.loads(path.read_text(encoding="utf-8"))}
+        except (OSError, ValueError):
+            raise ToolError(f"saved setup '{name}' is unreadable", 500) from None
+
+    def save_setup(self, name: str, body: dict) -> dict:
+        from . import auth as authmod
+        path = self._setup_path(name)
+        state = body.get("state")
+        if not isinstance(state, dict) or not (state.get("rows") or state.get("sql") or state.get("proc")):
+            raise ToolError("nothing to save yet - match the fields or write some SQL first")
+        doc = {"description": str(body.get("description") or "")[:500], "saved": _dt.datetime.now().isoformat(timespec="seconds"),
+               "saved_by": authmod.current_name(), "state": state}
+        text = json.dumps(doc, indent=2, ensure_ascii=False)
+        if len(text) > 2_000_000:
+            raise ToolError("this setup is too large to save")
+        with self._write_lock:
+            existed = path.is_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(path)
+        self.audit("transformation_saved", f"{name}{' (overwritten)' if existed else ''}")
+        return {"saved": name, "overwritten": existed}
+
+    def delete_setup(self, name: str) -> dict:
+        path = self._setup_path(name)
+        if not path.is_file():
+            raise ToolError(f"saved setup '{name}' not found", 404)
+        path.unlink()
+        self.audit("transformation_deleted", name)
+        return {"deleted": name}
 
     # ------------------------------------------------------------------ templates
     def _templates_dir(self) -> Path:
