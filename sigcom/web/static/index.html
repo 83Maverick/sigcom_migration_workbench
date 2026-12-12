@@ -418,6 +418,32 @@ input[list]::-webkit-calendar-picker-indicator{display:none!important}
 .ed-foot{padding:6px 14px;border-top:1px solid #1a2a43;background:#0b1523;text-align:right}.ed-foot .hint{color:#51658a!important;font-size:11.5px}
 .ed-tools .primary{padding:7px 18px;font-weight:650;border-radius:10px;white-space:nowrap;flex:none} .ed-tools select{border-radius:10px;padding-top:7px;padding-bottom:7px;width:auto;min-width:0;max-width:200px;flex:0 1 150px}
 .ed-tools>button:not(.primary){border-radius:10px;background:transparent}
+
+/* ---- Field Explorer polish ---- */
+.explorer{grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:18px}
+.xe-card{border-radius:16px;padding:18px 20px}
+.xe-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap} .xe-head .connpick{flex:none}
+.xe-head>div:last-child{width:260px;flex:none}
+.xe-letter{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-weight:750;background:var(--accent-soft);color:var(--accent);flex:none}
+.xe-letter.b{background:rgba(176,140,242,.18);color:#b08cf2}
+.xe-obj{padding-left:12px}
+.xe-load{padding:26px;text-align:center;color:var(--mute)}
+.xe-empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 12px;color:var(--mute);text-align:center;border:1px dashed var(--line);border-radius:14px;margin-top:16px} .xe-empty b{color:var(--ink)} .xe-empty .big{font-size:30px}
+.xp-head{margin:18px 0 12px}
+.xe-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.xe-tile{background:var(--soft);border-radius:12px;padding:10px 12px} .xe-tile b{display:block;font-size:21px;font-weight:700;line-height:1.2} .xe-tile span{font-size:11.5px;color:var(--mute)} .xe-tile.warn b{color:#e0a100}
+.xe-match{display:flex;align-items:center;gap:9px;background:rgba(53,201,142,.1);border:1px solid rgba(53,201,142,.3);border-radius:12px;padding:8px 12px;font-size:12.5px;margin-bottom:12px}
+.xe-tools{display:flex;flex-direction:column;gap:9px;margin-bottom:10px}
+.xe-tools .chips button.sm{border-radius:999px;padding:3px 12px;font-size:12px}
+.xe-scroll{max-height:58vh;overflow:auto;border:1px solid var(--line);border-radius:12px}
+.xe-scroll table{border:0;border-radius:0}
+.xtbl thead th{position:sticky;top:0;z-index:1;background:var(--soft);font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);padding:9px 10px}
+.xtbl td{padding:7px 10px;font-size:13px} .xtbl th.c,.xtbl td.c{text-align:center}
+.xtbl tbody tr:nth-child(even) td{background:rgba(127,140,160,.045)} .xtbl tbody tr:hover td{background:var(--accent-soft)}
+.xe-name{white-space:nowrap} .xe-name code{font-size:12.5px;background:none;padding:0}
+.xe-lab{color:var(--mute);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xe-req{color:#e0a100;font-size:11px}
+.xe-flag{display:inline-block;font-size:10.5px;font-weight:650;padding:1px 8px;border-radius:999px;background:var(--soft);color:var(--mute);margin-right:4px} .xe-flag.ro{background:rgba(229,72,77,.15);color:#ff7378}
 </style>
 </head>
 <body>
@@ -1764,56 +1790,70 @@ const fkind = (ty) => { ty = String(ty || "").toLowerCase();
 const normName = (n) => String(n).toLowerCase().replace(/[^a-z0-9]/g, "");
 function fieldPanel(letter, def) {
   const st = {conn: def, object: "", fields: [], objects: [], sort: ["name", 1], kind: "all", onlyMatch: false, q: ""};
-  const root = h("div", {class: "card"}), pick = h("div", {class: "xp-pick"}), objBox = h("div", {}), body = h("div", {});
+  const root = h("div", {class: "card xe-card"}), objBox = h("div", {}), body = h("div", {});
   const other = () => EX.panels.find(p => p !== api_);
-  function drawPick() { pick.replaceChildren(...S.state.connections.map(c => h("button", {class: c.name === st.conn.name ? "on" : "", onclick: () => { st.conn = c; st.object = ""; st.fields = []; st.objects = []; drawPick(); drawObjs(); body.replaceChildren(); loadObjects(); notify(); }}, sysIcon(c.type), c.name))); }
+  const picker = connPicker(S.state.connections, def.name);
+  picker.sel.addEventListener("change", () => {
+    st.conn = S.state.connections.find(c => c.name === picker.sel.value) || st.conn; st.object = ""; st.fields = []; st.objects = []; st.q = ""; st.kind = "all";
+    drawObjs(); drawBody(); loadObjects(); notify();
+  });
   async function loadObjects() { try { st.objects = (await api("GET", `/api/connections/${encodeURIComponent(st.conn.name)}/objects`)).objects || []; } catch { st.objects = []; } drawObjs(); }
+  const dlId = "dl-xe-" + letter;
   function drawObjs() {
-    const inp = h("input", {placeholder: st.objects.length ? `Search ${st.objects.length} objects, or type a name and press Enter…` : "Type the table / file / endpoint name and press Enter…", value: st.object});
-    const list = h("div", {class: "xp-objs"});
-    const fill = () => { const q = inp.value.trim().toLowerCase(), m = st.objects.filter(o => !q || o.toLowerCase().includes(q)).slice(0, 200);
-      list.replaceChildren(...m.map(o => h("div", {class: o === st.object ? "on" : "", onclick: () => { st.object = o; load(); }}, o))); list.hidden = !m.length || !st.objects.length; };
-    inp.addEventListener("input", fill); inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && inp.value.trim()) { st.object = inp.value.trim(); load(); } });
-    objBox.replaceChildren(h("label", {style: "margin:12px 0 4px"}, "Object"), inp, list); fill();
+    const inp = h("input", {list: dlId, class: "xe-obj", placeholder: st.objects.length ? `Search ${st.objects.length} objects, or type a name and press Enter…` : "Type the table / file / endpoint name and press Enter…", value: st.object});
+    const dl = h("datalist", {id: dlId}, st.objects.slice(0, 500).map(o => h("option", {value: o})));
+    const go = () => { const v = inp.value.trim(); if (v && v !== st.fields._for) { st.object = v; load(); } };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    inp.addEventListener("change", go);
+    objBox.replaceChildren(h("label", {style: "margin:14px 0 6px"}, "Object"), inp, dl,
+      h("div", {class: "hint"}, st.objects.length ? `${st.objects.length} object${st.objects.length === 1 ? "" : "s"} available - start typing to filter` : "Object list is not available for this system - type the name."));
   }
   async function load() {
-    body.replaceChildren(h("p", {class: "hint"}, "Loading fields…"));
-    try { st.fields = (await api("GET", `/api/connections/${encodeURIComponent(st.conn.name)}/field-details?object=${encodeURIComponent(st.object)}`)).fields; drawObjs(); drawBody(); notify(); }
+    body.replaceChildren(h("div", {class: "xe-load"}, "Loading fields…"));
+    try { st.fields = (await api("GET", `/api/connections/${encodeURIComponent(st.conn.name)}/field-details?object=${encodeURIComponent(st.object)}`)).fields; st.fields._for = st.object; drawBody(); notify(); }
     catch (e) { body.replaceChildren(errBox(e.message)); }
   }
   const notify = () => EX.panels.forEach(p => p.redraw());
   function matches(f) { const o = other(); return !!(o && o.set().has(normName(f.name))); }
+  const isList = (f) => f.picklist || fkind(f.type) === "list";
   function drawBody() {
-    if (!st.fields.length) return body.replaceChildren(st.object ? h("p", {class: "hint"}, "No fields found for this object.") : h("div", {class: "bempty", style: "margin-top:12px"}, "Pick a connection, then choose an object to see its fields."));
+    if (!st.fields.length) return body.replaceChildren(st.object
+      ? h("div", {class: "xe-empty"}, h("b", {}, "No fields found"), h("span", {}, "Check the object name, or the connection's permissions."))
+      : h("div", {class: "xe-empty"}, h("div", {class: "big"}, "🔎"), h("b", {}, "Pick an object"), h("span", {}, "Choose a system above, then search for the object whose fields you want to see.")));
     const o = other(), hasOther = o && o.fields().length, q = st.q.toLowerCase();
+    const count = {all: st.fields.length, required: st.fields.filter(f => f.required).length, list: st.fields.filter(isList).length, readonly: st.fields.filter(f => f.editable === false).length};
     const KINDS = [["all", "All"], ["required", "Required"], ["list", "Pick lists"], ["readonly", "Read-only"]];
     let list = st.fields.filter(f => (!q || [f.name, f.label, f.type].join(" ").toLowerCase().includes(q))
-      && (st.kind === "all" || (st.kind === "required" && f.required) || (st.kind === "list" && (f.picklist || fkind(f.type) === "list")) || (st.kind === "readonly" && f.editable === false))
+      && (st.kind === "all" || (st.kind === "required" && f.required) || (st.kind === "list" && isList(f)) || (st.kind === "readonly" && f.editable === false))
       && (!st.onlyMatch || matches(f)));
     const [key, dir] = st.sort; const val = (f) => key === "required" ? (f.required ? 0 : 1) : key === "max_length" ? (f.max_length || 0) : String(f[key] ?? "").toLowerCase();
     list = [...list].sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * dir);
     const nMatch = hasOther ? st.fields.filter(matches).length : 0;
-    const search = h("input", {class: "search", type: "search", placeholder: "Filter by name, label or type…", value: st.q});
+    const search = h("input", {class: "search", type: "search", placeholder: "Filter by name, label or type…", value: st.q, style: "margin:0;max-width:none"});
     search.addEventListener("input", () => { st.q = search.value; drawBody(); search.focus(); search.setSelectionRange(st.q.length, st.q.length); });
-    const th = (label, k) => h("th", {onclick: () => { st.sort = [k, st.sort[0] === k ? -st.sort[1] : 1]; drawBody(); }}, label + (st.sort[0] === k ? (st.sort[1] > 0 ? " ▲" : " ▼") : ""));
+    const th = (label, k, cls) => h("th", {class: cls || "", onclick: () => { st.sort = [k, st.sort[0] === k ? -st.sort[1] : 1]; drawBody(); }}, label + (st.sort[0] === k ? (st.sort[1] > 0 ? " ▲" : " ▼") : ""));
+    const tile = (n, label, cls) => h("div", {class: "xe-tile " + (cls || "")}, h("b", {}, n), h("span", {}, label));
     body.replaceChildren(
-      h("div", {class: "xp-head"}, sysIcon(st.conn.type, 34), h("div", {class: "grow"}, h("div", {class: "xp-title"}, st.object), h("div", {class: "hint", style: "margin:0"}, `${st.conn.name} · ${typeLabel(st.conn.type)}`)),
-        h("button", {class: "sm", onclick: async () => { await navigator.clipboard.writeText(list.map(f => f.name).join("\n")); toast(`${list.length} API names copied`); }}, "Copy names"),
+      h("div", {class: "xp-head"}, sysIcon(st.conn.type, 36), h("div", {class: "grow", style: "min-width:0"}, h("div", {class: "xp-title"}, st.object), h("div", {class: "hint", style: "margin:0"}, `${st.conn.name} · ${typeLabel(st.conn.type)}`)),
+        h("button", {class: "sm", title: "Copy every API name shown", onclick: async () => { await navigator.clipboard.writeText(list.map(f => f.name).join("\n")); toast(`${list.length} API names copied`); }}, "Copy names"),
         h("button", {class: "sm", onclick: () => { const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`; downloadText(`${st.object}-fields.csv`, "name,label,type,required,length\n" + list.map(f => [f.name, f.label, f.type, f.required ? "yes" : "", f.max_length || ""].map(esc).join(",")).join("\n")); }}, "Download CSV")),
-      h("div", {class: "row", style: "margin-bottom:6px"}, h("span", {class: "badge ok"}, `${st.fields.length} fields`), h("span", {class: "badge warn"}, `${st.fields.filter(f => f.required).length} required`),
-        h("span", {class: "badge"}, `${st.fields.filter(f => f.picklist || fkind(f.type) === "list").length} pick lists`)),
-      hasOther ? h("div", {class: "xp-sum"}, `${nMatch} of ${st.fields.length} field names also exist in ${o.title()} - marked ↔. `, h("a", {href: "#", onclick: (e) => { e.preventDefault(); st.onlyMatch = !st.onlyMatch; drawBody(); }}, st.onlyMatch ? "Show all" : "Show only matches")) : null,
-      search, h("div", {class: "chips", style: "margin:8px 0"}, KINDS.map(([k, l]) => h("button", {class: "sm" + (st.kind === k ? " on" : ""), onclick: () => { st.kind = k; drawBody(); }}, l))),
-      h("div", {class: "scroll", style: "max-height:58vh;overflow:auto"}, h("table", {class: "xtbl"}, h("thead", {}, h("tr", {}, th("API name", "name"), th("Label", "label"), th("Type", "type"), th("Req.", "required"), th("Length", "max_length"), h("th", {}, "Flags"))),
-        h("tbody", {}, list.map(f => h("tr", {title: "Click to copy the API name", onclick: async () => { await navigator.clipboard.writeText(f.name); toast(`Copied ${f.name}`); }},
-          h("td", {}, h("code", {}, f.name), hasOther && matches(f) ? h("span", {class: "match", title: `Also in ${o.title()}`}, "↔") : null), h("td", {}, f.label), h("td", {}, h("span", {class: "tp tp-" + fkind(f.type)}, f.type)),
-          h("td", {}, f.required ? h("span", {class: "badge warn"}, "required") : ""), h("td", {class: "num"}, f.max_length || ""),
-          h("td", {}, f.unique && h("span", {class: "badge"}, "unique"), f.picklist && h("span", {class: "badge"}, "list"), f.editable === false && h("span", {class: "badge err"}, "read-only"))))))));
+      h("div", {class: "xe-tiles"}, tile(count.all, "Fields"), tile(count.required, "Required", count.required ? "warn" : ""), tile(count.list, "Pick lists"), tile(count.readonly, "Read-only")),
+      hasOther ? h("div", {class: "xe-match"}, h("span", {class: "match", style: "margin:0"}, "↔"), h("span", {class: "grow"}, `${nMatch} of ${st.fields.length} field names also exist in ${o.title()}`),
+        h("button", {class: "sm" + (st.onlyMatch ? " on" : ""), onclick: () => { st.onlyMatch = !st.onlyMatch; drawBody(); }}, st.onlyMatch ? "Show all" : "Only matches")) : null,
+      h("div", {class: "xe-tools"}, search, h("div", {class: "chips", style: "margin:0"}, KINDS.map(([k, l]) => h("button", {class: "sm" + (st.kind === k ? " on" : ""), onclick: () => { st.kind = k; drawBody(); }}, `${l} ${count[k]}`)))),
+      h("div", {class: "scroll xe-scroll"}, h("table", {class: "xtbl"}, h("thead", {}, h("tr", {}, th("API name", "name"), th("Label", "label"), th("Type", "type"), th("Req.", "required", "c"), th("Length", "max_length", "num"), h("th", {}, "Flags"))),
+        h("tbody", {}, list.length ? list.map(f => h("tr", {title: "Click to copy the API name", onclick: async () => { await navigator.clipboard.writeText(f.name); toast(`Copied ${f.name}`); }},
+          h("td", {class: "xe-name"}, h("code", {}, f.name), hasOther && matches(f) ? h("span", {class: "match", title: `Also in ${o.title()}`}, "↔") : null), h("td", {class: "xe-lab"}, f.label),
+          h("td", {}, h("span", {class: "tp tp-" + fkind(f.type)}, f.type)),
+          h("td", {class: "c"}, f.required ? h("span", {class: "xe-req", title: "Required"}, "●") : ""), h("td", {class: "num"}, f.max_length || ""),
+          h("td", {}, f.unique ? h("span", {class: "xe-flag"}, "unique") : null, f.picklist ? h("span", {class: "xe-flag"}, "list") : null, f.editable === false ? h("span", {class: "xe-flag ro"}, "read-only") : null)))
+          : [h("tr", {}, h("td", {colspan: 6, style: "text-align:center;color:var(--mute);padding:22px"}, "No fields match your filters."))]))));
   }
   const api_ = {node: root, fields: () => st.fields, set: () => new Set(st.fields.map(f => normName(f.name))), title: () => `${letter} (${st.object || "?"})`, redraw: () => { if (st.fields.length) drawBody(); }};
   EX.panels.push(api_);
-  root.append(h("div", {class: "row"}, h("span", {class: "badge ok"}, letter), h("b", {}, "Which system?")), h("div", {style: "height:8px"}), pick, objBox, body);
-  drawPick(); drawObjs(); drawBody(); loadObjects();
+  root.append(h("div", {class: "xe-head"}, h("span", {class: "xe-letter " + letter.toLowerCase()}, letter), h("div", {class: "grow"}, h("b", {}, "System " + letter), h("div", {class: "hint", style: "margin:0"}, letter === "A" ? "Usually your source" : "Usually your target - compare against A")), picker),
+    objBox, body);
+  drawObjs(); drawBody(); loadObjects();
   return root;
 }
 function viewExplorer(_, main) {
