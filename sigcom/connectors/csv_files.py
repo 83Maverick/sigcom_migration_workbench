@@ -8,7 +8,9 @@ from typing import Iterator, Optional
 
 from ..errors import ConnectorError
 from . import register_connector
-from .base import SourceConnector, SourceReader, TargetConnector, as_bool, failure, param
+from ..files import copy_file, safe_join
+from .base import (FILES_HEADERS, FILES_OBJECT, FilesReader, SourceConnector, SourceReader, TargetConnector, as_bool,
+                   failure, param)
 
 
 def _raise_csv_field_limit() -> None:
@@ -104,9 +106,22 @@ class CsvConnector(SourceConnector, TargetConnector):
     def list_objects(self) -> list[str]:
         if self.root.is_file():
             return [self.root.name]
-        return sorted(p.name for p in self.root.glob("*.csv")) if self.root.is_dir() else []
+        if not self.root.is_dir():
+            return []
+        return [FILES_OBJECT] + sorted(p.name for p in self.root.glob("*.csv"))
+
+    # ------------------------------------------------------------------ documents / attachments
+    def list_files(self) -> list[tuple[str, int]]:
+        base = self.root if self.root.is_dir() else self.root.parent
+        return [(p.relative_to(base).as_posix(), p.stat().st_size) for p in base.rglob("*") if p.is_file()]
+
+    def fetch_file(self, key: str, dest) -> None:
+        base = self.root if self.root.is_dir() else self.root.parent
+        copy_file(safe_join(base, key), dest)
 
     def describe_object(self, object_name: str) -> list[dict]:
+        if object_name == FILES_OBJECT:
+            return [{"name": h, "type": "text", "required": False, "label": ""} for h in FILES_HEADERS]
         try:
             reader = self.open(object_name)
         except FileNotFoundError:
@@ -114,7 +129,9 @@ class CsvConnector(SourceConnector, TargetConnector):
         return [{"name": h, "type": "text", "required": False, "label": ""} for h in reader.headers]
 
     # ------------------------------------------------------------------ source
-    def open(self, object_name: str) -> SourceCSV:
+    def open(self, object_name: str):
+        if object_name == FILES_OBJECT:
+            return FilesReader(self.list_files(), f"files in {self.root}")
         return SourceCSV(self._file(object_name), str(self.get("encoding", "utf-8-sig")),
                          str(self.get("delimiter", ",")))
 

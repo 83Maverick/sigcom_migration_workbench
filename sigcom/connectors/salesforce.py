@@ -12,9 +12,11 @@ Source object: an sObject name (``Account``) or a full ``SELECT ... FROM ...`` S
 """
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import logging
+import json
 import random
 import re
 import threading
@@ -25,6 +27,7 @@ from typing import Any, Iterator, Optional
 import requests
 
 from ..errors import ConnectorError
+from ..files import fetched
 from ..ids import to_18_char_id
 from ..transforms import register as register_transform
 from . import register_connector
@@ -110,7 +113,12 @@ class SalesforceConnector(SourceConnector, TargetConnector):
         param("bulk_batch_size", "Bulk rows per job", "number", default=10000,
               help="Rows per bulk job (Salesforce allows up to 150 MB per job)"),
         param("bulk_timeout_seconds", "Bulk job timeout (s)", "number", default=3600),
+        param("file_source", "Documents: read files from connection",
+              help="For ContentVersion / Attachment loads: the S3 / Azure / GCS / SFTP / folder connection that holds the files"),
+        param("max_file_mb", "Documents: max file size (MB)", "number", default=250,
+              help="Larger files are rejected before upload (the REST API accepts up to 2 GB per ContentVersion)"),
     ]
+    file_objects = frozenset({"ContentVersion", "Attachment"})
 
     def __init__(self, name: str, config: dict):
         TargetConnector.__init__(self, name, config)
@@ -389,8 +397,66 @@ class SalesforceConnector(SourceConnector, TargetConnector):
                     "type": "NO_RESULT", "message": f"Bulk job {job_id} returned no result for this row"}]}
         return results
 
+    # ------------------------------------------------------------------ documents / attachments
+    def _file_write(self, object_name: str, records: list[dict], operation: str) -> list[dict]:
+        """ContentVersion (Salesforce Files) and Attachment (classic): one upload per record.
+
+        The file field - ``VersionData`` or ``Body`` - holds the file's path in the *file source* connection.
+        ContentVersion: map ``FirstPublishLocationId`` to the parent record to attach the file to it; map
+        ``ContentDocumentId`` to add a new version of an existing file. Each upload is verified against the
+        MD5 checksum Salesforce computes."""
+        field = "VersionData" if object_name == "ContentVersion" else "Body"
+        if operation != "create":
+            return [{"responseStatus": "FAILURE", "errors": [{"type": "UNSUPPORTED",
+                     "message": f"{object_name} loads support 'create' only (new versions: map ContentDocumentId)"}]}
+                    for _ in records]
+        try:
+            store = self.file_source()
+        except ConnectorError as exc:
+            return [{"responseStatus": "FAILURE", "errors": [{"type": "CONFIG", "message": str(exc)}]} for _ in records]
+        limit = float(self.get("max_file_mb", 250) or 250)
+        out = []
+        for rec in records:
+            try:
+                out.append(self._upload_one(store, object_name, field, rec, limit))
+            except ConnectorError as exc:
+                out.append({"responseStatus": "FAILURE", "errors": exc.errors or [{"type": "FILE_ERROR", "message": str(exc)}]})
+        return out
+
+    def _upload_one(self, store, object_name: str, field: str, rec: dict, limit_mb: float) -> dict:
+        fields = {("Id" if k == "id" else k): v for k, v in rec.items() if v is not None and v != ""}
+        ref = fields.pop(field, None)
+        if not ref:
+            raise ConnectorError(f"{field} is empty - it must hold the file's path", [{"type": "MISSING_FILE", "message": f"{field} is empty", "field": field}])
+        with fetched(store, str(ref), limit_mb) as f:
+            if object_name == "ContentVersion":
+                fields.setdefault("PathOnClient", f.name)
+                fields.setdefault("Title", f.name.rsplit(".", 1)[0] if "." in f.name else f.name)
+                body = {"entity_content": (None, json.dumps(fields), "application/json"),
+                        field: (fields["PathOnClient"], f.path.read_bytes(), "application/octet-stream")}
+                made = self._request("POST", "/sobjects/ContentVersion", files=body, idempotent=False)
+            else:
+                fields.setdefault("Name", f.name)
+                fields["Body"] = base64.b64encode(f.path.read_bytes()).decode("ascii")
+                made = self._request("POST", "/sobjects/Attachment", json=fields, idempotent=False)
+            if not made.get("success", True):
+                errs = made.get("errors") or []
+                raise ConnectorError("; ".join(str(e) for e in errs) or "upload rejected")
+            new_id = made.get("id")
+            if object_name == "ContentVersion":     # Salesforce computes an MD5 of what it stored: compare
+                info = self._request("GET", f"/sobjects/ContentVersion/{new_id}", params={"fields": "Checksum,ContentSize,ContentDocumentId"})
+                if info.get("Checksum") and info["Checksum"].lower() != f.md5:
+                    raise ConnectorError(f"uploaded as {new_id} but the checksum differs from the source file "
+                                         f"(source {f.md5}, Salesforce {info['Checksum']}) - delete it and retry",
+                                         [{"type": "CHECKSUM_MISMATCH", "message": f"{new_id} checksum differs"}])
+                return {"responseStatus": "SUCCESS", "data": {"id": new_id, "content_document_id": info.get("ContentDocumentId"),
+                                                              "size": f.size, "md5": f.md5}}
+        return {"responseStatus": "SUCCESS", "data": {"id": new_id, "size": f.size, "md5": f.md5}}
+
     def write_records(self, object_name: str, records: list[dict], operation: str,
                       id_param: Optional[str] = None) -> list[dict]:
+        if self.is_file_object(object_name):
+            return self._file_write(object_name, records, operation)
         if self.bulk_mode:
             return self._bulk_write(object_name, records, operation, id_param)
         body_records = []

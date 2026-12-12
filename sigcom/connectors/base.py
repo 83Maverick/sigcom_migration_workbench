@@ -13,6 +13,7 @@ Canonical write result (one per input record, same order) - every target returns
 """
 from __future__ import annotations
 
+import posixpath
 from typing import Any, Iterator, Optional
 
 from ..errors import ConfigError, ConnectorError
@@ -61,6 +62,26 @@ class SourceReader:
     @property
     def name(self) -> str:
         return getattr(self, "label", "source")
+
+
+FILES_OBJECT = "@files"       # pseudo-object: one row per file, to build a document manifest without a CSV
+FILES_HEADERS = ["path", "name", "extension", "folder", "size_bytes"]
+
+
+class FilesReader(SourceReader):
+    """The ``@files`` listing: one row per file under the connection's folder / prefix."""
+
+    label = "file list"
+
+    def __init__(self, files: list[tuple[str, int]], label: str = "file list"):
+        self.headers, self.label, self._files = list(FILES_HEADERS), label, files
+
+    def rows(self) -> Iterator[tuple[int, dict, Optional[str]]]:
+        for n, (key, size) in enumerate(sorted(self._files), start=1):
+            name = posixpath.basename(key)
+            ext = posixpath.splitext(name)[1].lstrip(".").lower()
+            yield n, {"path": key, "name": name, "extension": ext,
+                      "folder": posixpath.dirname(key), "size_bytes": str(size)}, None
 
 
 # --------------------------------------------------------------------------- connectors
@@ -126,6 +147,22 @@ class TargetConnector(Connector):
     def __init__(self, name: str, config: dict):
         super().__init__(name, config)
         self.calls_made = 0
+        self.file_hub = None      # set by the pipeline: lets a file load read documents from another connection
+
+    # -- documents / attachments (see sigcom/files.py)
+    file_objects: frozenset = frozenset()    # target objects whose records carry a file reference
+
+    def is_file_object(self, object_name: str) -> bool:
+        return object_name in self.file_objects
+
+    def file_source(self):
+        """The connection the files are read from (the ``file_source`` setting)."""
+        name = self.get("file_source")
+        if not name:
+            raise ConnectorError(f"connection '{self.name}': set 'Files are read from' to the connection that holds the files")
+        if self.file_hub is None:
+            raise ConnectorError("file loads need a connection hub")
+        return self.file_hub.get(str(name))
 
     def authenticate(self) -> None:
         """Fail fast on bad credentials. Default: run the connection test."""

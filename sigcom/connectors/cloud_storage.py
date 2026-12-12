@@ -25,6 +25,7 @@ from ..errors import ConnectorError
 from . import register_connector
 from .base import SourceConnector, SourceReader, TargetConnector, as_bool, failure, param
 from .csv_files import SourceCSV
+from .base import FILES_HEADERS, FILES_OBJECT, FilesReader
 
 LIST_LIMIT = 1000
 CSV_EXT = (".csv", ".tsv", ".txt")
@@ -159,9 +160,27 @@ class ObjectStoreConnector(SourceConnector, TargetConnector):
         except Exception as exc:
             raise self._wrap(exc, "list files") from None
         names = [k[len(self.prefix):] for k, _ in files if k[len(self.prefix):] and not k.endswith("/")]
-        return sorted(n for n in names if _strip_gz(n)[0].lower().endswith(READABLE))
+        return [FILES_OBJECT] + sorted(n for n in names if _strip_gz(n)[0].lower().endswith(READABLE))
+
+    # ------------------------------------------------------------------ documents / attachments
+    def list_files(self) -> list[tuple[str, int]]:
+        try:
+            files = self._list(self.prefix, 10_000_000)
+        except Exception as exc:
+            raise self._wrap(exc, "list files") from None
+        return [(k[len(self.prefix):], size) for k, size in files if k[len(self.prefix):] and not k.endswith("/")]
+
+    def fetch_file(self, key: str, dest: Path) -> None:
+        try:
+            self._download(self._key(key), dest)
+        except ConnectorError:
+            raise
+        except Exception as exc:
+            raise self._wrap(exc, f"download {key}") from None
 
     def describe_object(self, object_name: str) -> list[dict]:
+        if object_name == FILES_OBJECT:
+            return [{"name": h, "type": "text", "required": False, "label": ""} for h in FILES_HEADERS]
         try:
             reader = self.open(object_name)
         except (ConnectorError, FileNotFoundError):
@@ -170,6 +189,8 @@ class ObjectStoreConnector(SourceConnector, TargetConnector):
 
     # ------------------------------------------------------------------ source
     def open(self, object_name: str) -> SourceReader:
+        if object_name == FILES_OBJECT:
+            return FilesReader(self.list_files(), f"files in {self._where()}/{self.prefix}")
         key = self._key(object_name)
         base, gz = _strip_gz(key)
         ext = os.path.splitext(base)[1].lower()

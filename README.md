@@ -28,6 +28,7 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration
 | **Amazon S3** | yes | yes | Files in a bucket (also S3-compatible storage such as MinIO via *Custom endpoint*). Credentials: access key + secret, or leave empty to use the machine's AWS profile / environment / IAM role. Needs `pip install boto3`. |
 | **Azure Blob Storage** | yes | yes | Files in a container (ADLS Gen2 accounts work too). Auth: connection string, or account name + key / SAS token. Needs `pip install azure-storage-blob`. |
 | **Google Cloud Storage** | yes | yes | Files in a bucket. Auth: path to a service-account key file, or leave empty for Application Default Credentials. Needs `pip install google-cloud-storage`. |
+| **SFTP / file server** | yes | no | CSV manifests and the documents to load (see [Documents and attachments](#documents-and-attachments)). Needs `pip install paramiko`. |
 | **Snowflake** | yes | yes | Tables and views through account, user, password, warehouse, database and schema. Also works as the staging database. Needs `pip install snowflake-sqlalchemy`. |
 | **Databricks** | yes | yes | SQL warehouse tables through server hostname, HTTP path and a personal access token. Also works as the staging database. Needs `pip install databricks-sql-connector`. |
 
@@ -289,6 +290,36 @@ CSV in file staging, start the load, poll the job, read the success and failure 
 by order only when one of the two logs is empty; anything that cannot be matched is reported as a failed row
 rather than guessed. This path has been tested against a simulated Vault only - run a small load in a sandbox
 first and compare the Loader logs.
+
+### Documents and attachments
+
+A document load is a normal Extract -> Transform -> Load run where each row describes one file and the Load uploads it.
+The file bytes never go through the staging database: the target downloads each file from where it lives, uploads it,
+checks it arrived intact and deletes its temporary copy.
+
+1. **Where the files are.** Add a connection to the place that holds them: S3, Azure Blob, Google Cloud Storage,
+   **SFTP / file server** (`paramiko`), or a folder (the *CSV files* connection, local or network path).
+2. **Manifest.** On Extract pick that connection and the object **`@files`**: one row per file with `path`, `name`,
+   `extension`, `folder`, `size_bytes`. Or extract your own manifest CSV / table (file path plus the metadata and parent
+   record id for each file).
+3. **Transform.** Build the load table with one column per target field. The file column holds the file's path,
+   relative to the files connection's folder.
+4. **Target connection.** Set *Documents: read files from connection* to the files connection (and *max file size*).
+   - **Salesforce Files:** target object `ContentVersion`. Map the path to `VersionData`, a name to `Title` /
+     `PathOnClient` (defaults to the file name) and the parent record id to `FirstPublishLocationId` (this links the
+     file to the record). Map `ContentDocumentId` to add a new version of an existing file. After each upload the MD5
+     checksum Salesforce computed is compared with the source file; a mismatch fails the row and names the new id.
+     Classic **`Attachment`** works too (`Body` = path, `ParentId`), limited to what base64 JSON allows.
+   - **Veeva Vault:** target object `documents`. Map the path to `file` and the metadata to `name__v`, `type__v`,
+     `subtype__v`, `classification__v`, `lifecycle__v`, ... The MD5 checksum is sent so Vault rejects a damaged upload.
+5. **Run.** Uploads are one per record in batches of 10 (so progress, retry and cancel stay responsive); raise
+   `workers` to upload several at a time. Rejects, missing files and checksum failures are listed per file in
+   Results, and a re-run with *resume* skips files already loaded.
+
+Limits: create only (no in-place update of an existing document); a file must fit in memory when it is uploaded,
+hence the *max file size* setting (default 250 MB); rendition and version-history migration, and Vault bulk
+document loading through file staging, are not included. These loads have been tested against simulated systems
+only - run a few files in a sandbox first.
 
 **Changed rows only (incremental extract).** On the Extract page, in *Append* mode, enter a modified-at column
 (for example `SystemModstamp`, `LastModifiedDate` or `updated_at`). The extract then pulls only rows whose value

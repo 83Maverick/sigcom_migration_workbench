@@ -34,6 +34,7 @@ from typing import Any, Iterator, Optional
 import requests
 
 from ..errors import ConfigError, ConnectorError, format_errors
+from ..files import fetched
 from . import register_connector
 from .base import SourceConnector, SourceReader, TargetConnector, as_bool, param
 
@@ -129,6 +130,7 @@ class VaultConnector(SourceConnector, TargetConnector):
                    "read with VQL, write with object record loads.")
     kinds = ("source", "target")
     max_batch_size = 500
+    file_objects = frozenset({"documents"})
     readback_fields = ("created_date__v", "created_by__v", "modified_date__v", "modified_by__v")
     system_fields = frozenset({"id", "created_by__v", "created_date__v", "modified_by__v", "modified_date__v",
                                "status__v", "object_type__v", "lifecycle__v", "state__v", "global_id__sys",
@@ -146,6 +148,9 @@ class VaultConnector(SourceConnector, TargetConnector):
               help="Sends each batch as one asynchronous Loader job - far fewer API calls for large loads"),
         param("bulk_batch_size", "Loader rows per job", "number", default=10000),
         param("bulk_timeout_seconds", "Loader job timeout (s)", "number", default=3600),
+        param("file_source", "Documents: read files from connection",
+              help="For document loads (object 'documents'): the S3 / Azure / GCS / SFTP / folder connection that holds the files"),
+        param("max_file_mb", "Documents: max file size (MB)", "number", default=250),
         param("timeout_seconds", "Timeout (s)", "number", default=120),
         param("max_retries", "Max retries", "number", default=5),
         param("burst_limit_threshold", "Pause when burst calls left <", "number", default=50),
@@ -319,6 +324,8 @@ class VaultConnector(SourceConnector, TargetConnector):
                       id_param: Optional[str] = None) -> list[dict]:
         """Create/upsert/update up to 500 records. Returns one result per input record,
         in input order: {"responseStatus": "SUCCESS"|"WARNING"|"FAILURE", "data": {...}, "errors": [...]}."""
+        if self.is_file_object(object_name):
+            return self._document_write(records, operation)
         if self.bulk_mode:
             return self._bulk_write(object_name, records, operation, id_param)
         method = "PUT" if operation == "update" else "POST"
@@ -339,6 +346,44 @@ class VaultConnector(SourceConnector, TargetConnector):
         if len(results) != len(records):
             raise ConnectorError(f"Vault returned {len(results)} results for {len(records)} records")
         return results
+
+    # ------------------------------------------------------------------ documents
+    def _document_write(self, records: list[dict], operation: str) -> list[dict]:
+        """Create documents (``POST /objects/documents``): every field except ``file`` goes in as a form field
+        (name__v, type__v, subtype__v, classification__v, lifecycle__v ...); ``file`` holds the file's path in the
+        *file source* connection. The MD5 checksum is sent so Vault rejects a file that arrived damaged."""
+        def fail(kind: str, msg: str) -> dict:
+            return {"responseStatus": "FAILURE", "errors": [{"type": kind, "message": msg}]}
+        if operation != "create":
+            return [fail("UNSUPPORTED", "document loads support 'create' only") for _ in records]
+        try:
+            store = self.file_source()
+        except ConnectorError as exc:
+            return [fail("CONFIG", str(exc)) for _ in records]
+        limit = float(self.get("max_file_mb", 250) or 250)
+        out = []
+        for rec in records:
+            ref = rec.get("file")
+            if not ref:
+                out.append(fail("MISSING_FILE", "the 'file' field must hold the file's path"))
+                continue
+            form = {k: ("true" if v is True else "false" if v is False else str(v))
+                    for k, v in rec.items() if k != "file" and v is not None and v != ""}
+            try:
+                with fetched(store, str(ref), limit) as f:
+                    body = self._request("POST", "/objects/documents", data=form,
+                                         files={"file": (f.name, f.path.read_bytes(), "application/octet-stream")},
+                                         headers={"X-VaultAPI-MD5Checksum": f.md5}, idempotent=False)
+                    if body.get("responseStatus") == "FAILURE":
+                        out.append({"responseStatus": "FAILURE", "errors": body.get("errors") or [
+                            {"type": "REQUEST_FAILED", "message": "unknown error"}]})
+                    else:
+                        data = dict(body.get("data") or {})
+                        data.update({"size": f.size, "md5": f.md5})
+                        out.append({"responseStatus": "SUCCESS", "data": data})
+            except ConnectorError as exc:
+                out.append(fail("FILE_ERROR", str(exc)))
+        return out
 
     # ------------------------------------------------------------------ Vault Loader (bulk)
     def _bulk_write(self, object_name: str, records: list[dict], operation: str,

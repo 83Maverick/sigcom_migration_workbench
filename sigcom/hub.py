@@ -50,6 +50,7 @@ class ConnectionHub:
 
     def target_for(self, obj: ObjectMapping) -> TargetConnector:
         if self._target_override is not None:
+            self._target_override.file_hub = self
             return self._target_override
         name = self.target_name(obj)
         if not name:
@@ -60,6 +61,7 @@ class ConnectionHub:
             raise ConfigError(f"[{obj.name}] connection '{conn.name}' ({conn.type}) cannot be used as a target")
         if obj.operation not in conn.operations:  # type: ignore[attr-defined]
             raise ConfigError(f"[{obj.name}] target '{conn.name}' does not support operation '{obj.operation}'")
+        conn.file_hub = self  # type: ignore[attr-defined]
         return conn  # type: ignore[return-value]
 
     def close(self) -> None:
