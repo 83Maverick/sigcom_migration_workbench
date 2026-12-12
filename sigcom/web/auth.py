@@ -92,13 +92,59 @@ class Auth:
 
     @staticmethod
     def _view(u: dict) -> dict:
-        return {"username": u["username"], "role": u["role"], "created": u.get("created", ""), "last_login": u.get("last_login", "")}
+        return {"username": u["username"], "role": u["role"], "created": u.get("created", ""), "last_login": u.get("last_login", ""),
+                "full_name": u.get("full_name", ""), "email": u.get("email", ""), "disabled": bool(u.get("disabled")),
+                "must_change": bool(u.get("must_change"))}
+
+    def profile(self, username: str) -> dict:
+        u = self._load().get(username)
+        if u is None:
+            raise AuthError("No such user", 404)
+        return self._view(u)
+
+    def update_profile(self, username: str, full_name: Optional[str], email: Optional[str]) -> dict:
+        with self._lock:
+            users = self._load()
+            u = users.get(username)
+            if u is None:
+                raise AuthError("No such user", 404)
+            self._set_contact(u, full_name, email)
+            self._save(users)
+            return self._view(u)
+
+    @staticmethod
+    def _set_contact(u: dict, full_name: Optional[str], email: Optional[str]) -> None:
+        if full_name is not None:
+            u["full_name"] = str(full_name).strip()[:100]
+        if email is not None:
+            email = str(email).strip()[:150]
+            if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+                raise AuthError("That email address does not look right")
+            u["email"] = email
+
+    def active_sessions(self) -> dict[str, int]:
+        now, out = time.time(), {}
+        with self._lock:
+            for s in self._sessions.values():
+                if now - s["seen"] <= SESSION_IDLE_SECONDS:
+                    out[s["username"]] = out.get(s["username"], 0) + 1
+        return out
 
     def needs_setup(self) -> bool:
         return not self._load()
 
     def list_users(self) -> list[dict]:
-        return sorted((self._view(u) for u in self._load().values()), key=lambda u: u["username"].lower())
+        last = {}
+        for e in self.activity():              # last thing each person did (audit log is oldest first)
+            last[e["user"]] = e["when"]
+        sessions = self.active_sessions()
+        out = []
+        for u in self._load().values():
+            v = self._view(u)
+            v["last_activity"] = last.get(u["username"], "")
+            v["online"] = sessions.get(u["username"], 0)
+            out.append(v)
+        return sorted(out, key=lambda u: u["username"].lower())
 
     @staticmethod
     def _check(username: str, password: Optional[str], role: Optional[str] = None) -> None:
@@ -109,7 +155,8 @@ class Auth:
         if role is not None and role not in ROLES:
             raise AuthError("Role must be admin or user")
 
-    def create_user(self, username: str, password: str, role: str = "user") -> dict:
+    def create_user(self, username: str, password: str, role: str = "user", full_name: str = "", email: str = "",
+                    must_change: bool = False) -> dict:
         username = (username or "").strip()
         self._check(username, password, role)
         with self._lock:
@@ -117,11 +164,14 @@ class Auth:
             if any(k.lower() == username.lower() for k in users):
                 raise AuthError(f"User '{username}' already exists", 409)
             users[username] = {"username": username, "role": role, "password": hash_password(password),
-                               "created": datetime.now().isoformat(timespec="seconds")}
+                               "created": datetime.now().isoformat(timespec="seconds"), "must_change": bool(must_change)}
+            self._set_contact(users[username], full_name, email)
             self._save(users)
             return self._view(users[username])
 
-    def update_user(self, username: str, role: Optional[str] = None, password: Optional[str] = None) -> dict:
+    def update_user(self, username: str, role: Optional[str] = None, password: Optional[str] = None,
+                    full_name: Optional[str] = None, email: Optional[str] = None, disabled: Optional[bool] = None,
+                    must_change: Optional[bool] = None, acting: str = "") -> dict:
         with self._lock:
             users = self._load()
             u = users.get(username)
@@ -135,6 +185,19 @@ class Auth:
                 for s in self._sessions.values():
                     if s["username"] == username:
                         s["role"] = role
+            if full_name is not None or email is not None:
+                self._set_contact(u, full_name, email)
+            if disabled is not None:
+                if disabled:
+                    if username == acting:
+                        raise AuthError("You cannot disable your own account")
+                    if u["role"] == "admin" and sum(1 for x in users.values() if x["role"] == "admin" and not x.get("disabled")) <= 1:
+                        raise AuthError("There must be at least one active admin")
+                u["disabled"] = bool(disabled)
+                if disabled:
+                    self._drop_sessions(username)
+            if must_change is not None:
+                u["must_change"] = bool(must_change)
             if password is not None:
                 u["password"] = hash_password(password)
                 self._drop_sessions(username)
@@ -173,11 +236,14 @@ class Auth:
             if not (u and ok):
                 self._fails[key] = (n + 1, time.time() + LOCK_SECONDS)
                 raise AuthError("Wrong username or password", 401)
+            if u.get("disabled"):
+                raise AuthError("This account is disabled. Ask an administrator to enable it.", 403)
             self._fails.pop(key, None)
             u["last_login"] = datetime.now().isoformat(timespec="seconds")
             self._save(users)
             token = secrets.token_urlsafe(32)
-            self._sessions[token] = {"username": u["username"], "role": u["role"], "seen": time.time()}
+            self._sessions[token] = {"username": u["username"], "role": u["role"], "seen": time.time(),
+                                     "must_change": bool(u.get("must_change"))}
             return token, self._view(u)
 
     def user_for(self, token: Optional[str]) -> Optional[dict]:
@@ -191,7 +257,7 @@ class Auth:
                 del self._sessions[token]
                 return None
             s["seen"] = time.time()
-            return {"username": s["username"], "role": s["role"]}
+            return {"username": s["username"], "role": s["role"], "must_change": s.get("must_change", False)}
 
     def logout(self, token: Optional[str]) -> None:
         with self._lock:
@@ -201,7 +267,7 @@ class Auth:
         u = self._load().get(username)
         if not u or not verify_password(current or "", u["password"]):
             raise AuthError("Current password is wrong", 401)
-        self.update_user(username, password=new)
+        self.update_user(username, password=new, must_change=False)
 
     @staticmethod
     def token_from(cookie_header: str) -> Optional[str]:

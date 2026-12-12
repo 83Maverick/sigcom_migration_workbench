@@ -14,7 +14,7 @@ from __future__ import annotations
 import csv
 import logging
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from .config import ObjectMapping, Settings  # noqa: F401
 from .reporting import csv_value
@@ -42,11 +42,12 @@ Notes
 """
 
 
-def _read_rows(path: Path) -> list[dict]:
+def _read_rows(path: Path) -> Iterator[dict]:
+    """Stream a CSV's rows (nothing when the file is absent)."""
     if not path.exists():
-        return []
+        return
     with path.open("r", encoding="utf-8", newline="") as fh:
-        return list(csv.DictReader(fh))
+        yield from csv.DictReader(fh)
 
 
 def _write(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> int:
@@ -61,13 +62,14 @@ def _write(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> int:
     return count
 
 
-def _primary_loader(obj: ObjectMapping, run_dir: Path) -> tuple[list[str], list[dict]]:
-    rows = _read_rows(run_dir / f"{obj.name}_transformed.csv")
-    if not rows:
-        return [], []
+def _primary_loader(obj: ObjectMapping, run_dir: Path) -> tuple[list[str], Iterator[dict]]:
+    path = run_dir / f"{obj.name}_transformed.csv"
+    if not path.exists():
+        return [], iter(())
     loaded = set(success_map(run_dir, obj.name))
+    rows = _read_rows(path)
     if loaded:  # live run: keep only rows the target accepted
-        rows = [r for r in rows if r.get("_source_id") in loaded]
+        rows = (r for r in rows if r.get("_source_id") in loaded)
 
     fields = [f.target for f in obj.primary_fields]
     if obj.operation == "upsert" and obj.external_id_field:
@@ -77,19 +79,15 @@ def _primary_loader(obj: ObjectMapping, run_dir: Path) -> tuple[list[str], list[
     return columns, rows
 
 
-def _deferred_loader(obj: ObjectMapping, run_dir: Path) -> tuple[list[str], list[dict]]:
+def _deferred_loader(obj: ObjectMapping, run_dir: Path) -> tuple[list[str], Iterator[dict]]:
     fields = [f.target for f in obj.deferred_fields]
     success = success_map(run_dir, obj.name, "_deferred")
-    if not success:
-        return [], []
-
-    cached = _read_rows(run_dir / f"{obj.name}_deferred_transformed.csv")
-    if cached:
-        rows = [{"id": success.get(r.get("_source_id")), **r}
-                for r in cached if r.get("_source_id") in success]
-        return ["id"] + fields, rows
-
-    return [], []
+    path = run_dir / f"{obj.name}_deferred_transformed.csv"
+    if not success or not path.exists():
+        return [], iter(())
+    rows = ({"id": success.get(r.get("_source_id")), **r}
+            for r in _read_rows(path) if r.get("_source_id") in success)
+    return ["id"] + fields, rows
 
 
 def export_loader_files(settings: Settings, objects: list[ObjectMapping], run_dir: Path,
@@ -101,15 +99,23 @@ def export_loader_files(settings: Settings, objects: list[ObjectMapping], run_di
 
     for obj in objects:
         columns, rows = _primary_loader(obj, run_dir)
-        if rows:
+        if columns:
             path = out_dir / f"{obj.name}_{obj.operation}_loader.csv"
-            written.append((path, _write(path, columns, rows)))
+            count = _write(path, columns, rows)
+            if count:
+                written.append((path, count))
+            else:
+                path.unlink(missing_ok=True)
 
         if obj.deferred_fields:
             columns, rows = _deferred_loader(obj, run_dir)
-            if rows:
+            if columns:
                 path = out_dir / f"{obj.name}_deferred_update_loader.csv"
-                written.append((path, _write(path, columns, rows)))
+                count = _write(path, columns, rows)
+                if count:
+                    written.append((path, count))
+                else:
+                    path.unlink(missing_ok=True)
 
     if not written:
         return []

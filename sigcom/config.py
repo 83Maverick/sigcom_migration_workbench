@@ -59,6 +59,11 @@ class RunSettings:
     null_values: list[str] = field(default_factory=lambda: ["", "NULL", "null", "#N/A"])
     send_nulls: bool = False
     max_consecutive_failed_batches: int = 3
+    max_error_percent: float = 0.0    # stop a load when failures exceed this % of rows sent (0 = off)
+    max_errors: int = 0               # ... or this many failed rows (0 = off)
+    error_check_min_rows: int = 100   # the percent check only applies after this many rows were sent
+    retry_attempts: int = 3           # extra tries for a failed batch (idempotent operations only)
+    readback_max: int = 5000          # cap on records read back per object for the success report (0 = all)
     date_input_formats: list[str] = field(default_factory=list)
     custom_transform_modules: list[str] = field(default_factory=list)
     custom_connector_modules: list[str] = field(default_factory=list)
@@ -121,6 +126,11 @@ def load_settings(path: str | Path) -> Settings:
         null_values=[str(x) for x in r.get("null_values", ["", "NULL", "null", "#N/A"])],
         send_nulls=_as_bool(r.get("send_nulls", False)),
         max_consecutive_failed_batches=int(r.get("max_consecutive_failed_batches", 3)),
+        max_error_percent=float(r.get("max_error_percent", 0) or 0),
+        max_errors=int(r.get("max_errors", 0) or 0),
+        error_check_min_rows=int(r.get("error_check_min_rows", 100) or 0),
+        retry_attempts=int(r.get("retry_attempts", 3)),
+        readback_max=int(r.get("readback_max", 5000) or 0),
         date_input_formats=list(r.get("date_input_formats") or []),
         custom_transform_modules=list(r.get("custom_transform_modules") or []),
         custom_connector_modules=list(r.get("custom_connector_modules") or []),

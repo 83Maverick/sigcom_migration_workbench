@@ -16,7 +16,7 @@ import csv
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 from .config import ObjectMapping
 from .connectors import TargetConnector
@@ -27,21 +27,42 @@ log = logging.getLogger(__name__)
 SUCCESS_STATUSES = {"SUCCESS", "WARNING"}  # WARNING = upsert no-op, record unchanged
 
 
-def read_results(path: Path) -> list[dict]:
-    """Read the target's raw responses saved by BatchLoader (empty when absent)."""
+def iter_results(path: Path) -> Iterator[dict]:
+    """Stream the target's raw responses saved by BatchLoader, one row at a time (nothing when absent).
+
+    ``path`` may name either ``<object>_results.jsonl`` or the legacy ``<object>_results.json``;
+    the ``.jsonl`` beside it wins, and a legacy single-document ``.json`` is still understood."""
+    path = Path(path)
+    jsonl = path.with_suffix(".jsonl")
+    if jsonl.exists():
+        with jsonl.open(encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError:   # a torn last line from a killed run
+                    log.warning("Skipping unreadable line %d of %s", n, jsonl)
+        return
     if not path.exists():
-        return []
+        return
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         log.warning("Could not read target results %s: %s", path, exc)
-        return []
-    return payload if isinstance(payload, list) else payload.get("results") or []
+        return
+    yield from (payload if isinstance(payload, list) else payload.get("results") or [])
+
+
+def read_results(path: Path) -> list[dict]:
+    """All raw responses as a list - fine for small runs; prefer :func:`iter_results` for big ones."""
+    return list(iter_results(path))
 
 
 def success_map(run_dir: Path, name: str, suffix: str = "") -> dict[str, str]:
     """source_id -> target id for records the target accepted."""
-    return {r["_source_id"]: r["data"]["id"] for r in read_results(run_dir / f"{name}{suffix}_results.json")
+    return {r["_source_id"]: r["data"]["id"] for r in iter_results(run_dir / f"{name}{suffix}_results.json")
             if r.get("responseStatus") in SUCCESS_STATUSES and r.get("_source_id")
             and (r.get("data") or {}).get("id")}
 
@@ -55,14 +76,17 @@ def _cell(value: Any) -> Any:
     return value
 
 
-def _write(path: Path, fieldnames: list[str], rows: list[dict]) -> int:
+def _write(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> int:
+    """Stream rows to a CSV; returns how many were written."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in rows:
             writer.writerow({k: csv_value(_cell(row.get(k))) for k in fieldnames})
-    return len(rows)
+            count += 1
+    return count
 
 
 def _loaded_refs(obj: ObjectMapping, run_dir: Path) -> list[tuple[str, str]]:
@@ -70,8 +94,11 @@ def _loaded_refs(obj: ObjectMapping, run_dir: Path) -> list[tuple[str, str]]:
 
 
 def export_target_success(client: TargetConnector, objects: list[ObjectMapping],
-                          run_dir: Path) -> list[Path]:
-    """Write ``<object>_target_success.csv`` from records the target accepted."""
+                          run_dir: Path, max_rows: int = 0) -> list[Path]:
+    """Write ``<object>_target_success.csv`` from records the target accepted.
+
+    Reading back costs one API call per record, so ``max_rows`` (0 = all) caps it per object; the full
+    source-id -> target-id list is always available from the load results / ``*_load_success`` table."""
     run_dir = Path(run_dir)
     written: list[Path] = []
     if not getattr(client, "supports_readback", True):
@@ -89,23 +116,32 @@ def export_target_success(client: TargetConnector, objects: list[ObjectMapping],
         columns = (["_source_id", "id"] + [c for c in mapped if c != "id"]
                    + [c for c in system_fields if c not in mapped])
 
-        rows, failures = [], 0
-        for source_id, target_id in loaded:
-            try:
-                data = client.get_record(obj.target_object, target_id)
-            except Exception as exc:  # a read failure must not lose the rest of the report
-                failures += 1
-                log.warning("[%s] read-back failed for %s: %s", obj.name, target_id, exc)
-                continue
-            rows.append({"_source_id": source_id, "id": target_id,
-                         **{k: data.get(k) for k in columns if k not in ("_source_id", "id")}})
+        if max_rows and len(loaded) > max_rows:
+            log.info("[%s] Success read-back limited to the first %d of %d loaded record(s) "
+                     "(run.readback_max)", obj.name, max_rows, len(loaded))
+            loaded = loaded[:max_rows]
+        failures = 0
 
-        if rows:
-            path = run_dir / f"{obj.name}_target_success.csv"
-            count = _write(path, columns, rows)
+        def rows():
+            nonlocal failures
+            for source_id, target_id in loaded:
+                try:
+                    data = client.get_record(obj.target_object, target_id)
+                except Exception as exc:  # a read failure must not lose the rest of the report
+                    failures += 1
+                    log.warning("[%s] read-back failed for %s: %s", obj.name, target_id, exc)
+                    continue
+                yield {"_source_id": source_id, "id": target_id,
+                       **{k: data.get(k) for k in columns if k not in ("_source_id", "id")}}
+
+        path = run_dir / f"{obj.name}_target_success.csv"
+        count = _write(path, columns, rows())
+        if count:
             written.append(path)
             log.info("[%s] Target success report: %d record(s)%s", obj.name, count,
                      f", {failures} read error(s)" if failures else "")
+        else:
+            path.unlink(missing_ok=True)
 
     return written
 
@@ -118,20 +154,18 @@ def _flat_errors(errors: list[dict]) -> tuple[str, str, str]:
     return ";".join(dict.fromkeys(types)), ";".join(dict.fromkeys(fields)), " | ".join(messages)
 
 
-def _error_rows(obj: ObjectMapping, run_dir: Path) -> list[dict]:
-    rows: list[dict] = []
+def _error_rows(obj: ObjectMapping, run_dir: Path) -> Iterator[dict]:
     # Primary pass and the deferred (self-lookup) pass each have their own raw file.
     for suffix, operation in (("", obj.operation), ("_deferred", "update")):
-        for r in read_results(run_dir / f"{obj.name}{suffix}_results.json"):
+        for r in iter_results(run_dir / f"{obj.name}{suffix}_results.json"):
             if r.get("responseStatus") in SUCCESS_STATUSES:
                 continue
             error_type, error_field, error_message = _flat_errors(r.get("errors") or [])
-            rows.append({"_row": r.get("_row"), "_source_id": r.get("_source_id"),
-                         "_target_object": obj.target_object, "_operation": operation,
-                         "_response_status": r.get("responseStatus"),
-                         "_error_type": error_type, "_error_field": error_field,
-                         "_error_message": error_message})
-    return rows
+            yield {"_row": r.get("_row"), "_source_id": r.get("_source_id"),
+                   "_target_object": obj.target_object, "_operation": operation,
+                   "_response_status": r.get("responseStatus"),
+                   "_error_type": error_type, "_error_field": error_field,
+                   "_error_message": error_message}
 
 
 def export_target_errors(objects: list[ObjectMapping], run_dir: Path) -> list[Path]:
@@ -142,12 +176,12 @@ def export_target_errors(objects: list[ObjectMapping], run_dir: Path) -> list[Pa
                "_error_type", "_error_field", "_error_message"]
 
     for obj in objects:
-        rows = _error_rows(obj, run_dir)
-        if not rows:
+        path = run_dir / f"{obj.name}_target_errors.csv"
+        count = _write(path, columns, _error_rows(obj, run_dir))
+        if not count:
+            path.unlink(missing_ok=True)
             log.info("[%s] Target error report: 0 error(s)", obj.name)
             continue
-        path = run_dir / f"{obj.name}_target_errors.csv"
-        count = _write(path, columns, rows)
         written.append(path)
         log.info("[%s] Target error report: %d error(s)", obj.name, count)
 
