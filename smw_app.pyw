@@ -1,4 +1,4 @@
-"""Windowless launcher for SMW (double-click, or started by SMW.vbs).
+"""Windowless launcher for SMW (double-click, or started by SMW.exe).
 
 Starts the web UI without a terminal and opens the browser. If SMW is already running it only opens the
 browser, so clicking the icon twice never starts a second copy. Messages go to output/smw-server.log.
