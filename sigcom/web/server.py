@@ -366,6 +366,42 @@ class App(ToolsMixin):
         finally:
             conn.close()
 
+    def drop_table(self, name: str, table: str) -> dict:
+        from ..staging import drop_table
+        conn = self._connector(name)
+        try:
+            drop_table(conn, table)
+        except (ConnectorError, ConfigError) as exc:
+            raise ApiError(str(exc), 400) from None
+        finally:
+            conn.close()
+        self.audit("table_deleted", f"{name}: {table}")
+        return {"deleted": table}
+
+    def sample_rows(self, name: str, q: dict) -> dict:
+        from ..connectors.sql import SqlConnector
+        from ..staging import sample_rows
+        table, text = (q.get("table") or [""])[0], (q.get("q") or [""])[0].strip()
+        limit = int((q.get("limit") or ["15"])[0])
+        conn = self._connector(name)
+        try:
+            if isinstance(conn, SqlConnector):
+                return sample_rows(conn, table, text, limit)
+            rows, cols = [], []                # files, REST, Salesforce...: scan the first rows and filter here
+            reader = conn.open(table)
+            cols = list(reader.headers)
+            for _, row, err in reader.rows():
+                if err or (text and text.lower() not in " ".join(str(v) for v in row.values()).lower()):
+                    continue
+                rows.append({h: row.get(h.lower(), "") or "" for h in cols})
+                if len(rows) >= max(1, min(limit, 100)):
+                    break
+            return {"columns": cols, "rows": rows}
+        except (ConnectorError, ConfigError, FileNotFoundError) as exc:
+            raise ApiError(str(exc), 502) from None
+        finally:
+            conn.close()
+
     def run_sql(self, name: str, body: dict) -> dict:
         from ..staging import run_sql
         conn = self._connector(name)
@@ -604,6 +640,8 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/connections/([^/]+)/test", lambda m, q, b: app.test_connection(m[0])),
         R("GET", r"/api/connections/([^/]+)/objects", lambda m, q, b: app.list_objects(m[0])),
         R("GET", r"/api/connections/([^/]+)/fields", lambda m, q, b: app.list_fields(m[0], (q.get("object") or [""])[0])),
+        R("DELETE", r"/api/connections/([^/]+)/tables/([^/]+)", lambda m, q, b: app.drop_table(m[0], m[1])),
+        R("GET", r"/api/connections/([^/]+)/sample-rows", lambda m, q, b: app.sample_rows(m[0], q)),
         R("POST", r"/api/connections/([^/]+)/sql", lambda m, q, b: app.run_sql(m[0], b)),
         R("GET", r"/api/mappings/([^/]+)", lambda m, q, b: app.get_mapping(m[0])),
         R("PUT", r"/api/mappings/([^/]+)", lambda m, q, b: app.save_mapping(m[0], b)),
@@ -664,7 +702,7 @@ def make_handler(app: App, port: int):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                             "script-src 'self' 'unsafe-inline'; connect-src 'self'")
+                             "script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()

@@ -276,6 +276,7 @@ tbody tr:last-child td{border-bottom:0}
 .tl-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
 .tl-name:hover{color:var(--accent)}
 .tl-btn{opacity:0;padding:0 8px!important;font-size:11px!important} .tl-item:hover .tl-btn{opacity:1}
+.tl-btn.tl-del{opacity:.45;margin-left:auto} .tl-item:hover .tl-btn.tl-del{opacity:1} .tl-btn.tl-del:hover{border-color:var(--err,#e5484d);background:transparent}
 .tl-cols{margin:0 0 6px 24px;border-left:2px solid var(--line);padding-left: 8px}
 .tl-col{display:flex;justify-content:space-between;gap:8px;padding:2px 4px;font-family:ui-monospace,Consolas,monospace;font-size:12px;cursor:pointer;border-radius:5px}
 .tl-col:hover{background:var(--accent-soft)}
@@ -322,7 +323,16 @@ tbody tr:last-child td{border-bottom:0}
 .pb-sep{color:var(--mute);font-size:16px}
 nav a i.sn{width:20px;height:20px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--mute);opacity:1}
 nav a.on i.sn{background:var(--accent);color:#fff}
-.mrow.tx{grid-template-columns:minmax(0,1.2fr) 26px minmax(0,1fr) auto auto}
+.mrow.tx{grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr) auto auto;padding:10px 12px;gap:12px}
+.mhead{display:grid;grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr) 96px;gap:12px;padding:10px 12px 5px 16px;font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--mute);font-weight:700}
+.mt1{display:flex;align-items:center;gap:7px;flex-wrap:wrap} .mt1 b{margin:0}
+.mchip{font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--soft);color:var(--mute);font-weight:600}
+.mfx{font-size:11.5px;color:var(--mute);margin-top:3px;font-family:ui-monospace,Consolas,monospace}
+button.ghost{background:transparent;border-color:transparent;color:var(--mute);min-width:0;padding:5px 8px} button.ghost:hover{color:var(--ink);background:var(--soft)}
+.mrow.tx .rm{opacity:.35;transition:opacity .15s} .mrow.tx:hover .rm{opacity:1}
+.mbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mbar .chip{border-radius:999px;margin:0;padding:4px 12px;font-size:12.5px}
+.minfo{display:flex;gap:8px;align-items:flex-start;margin:10px 0 2px;padding:8px 11px;border-radius:9px;background:var(--soft);color:var(--mute);font-size:12.5px}
 .mleft{display:flex;gap:6px;min-width:0} .mleft select,.mleft input{min-width:0;flex:1}
 button.fx{font-family:ui-monospace,Consolas,monospace;font-weight:700;color:var(--mute);min-width:44px} button.fx.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .tl-tag{font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:1px 7px;border-radius:999px;background:var(--soft);color:var(--mute)}
@@ -365,6 +375,29 @@ button.danger.sm{color:#b42318;border-color:#f3b8b1;background:#fff} button.dang
 .actlist{display:flex;flex-direction:column}.actrow{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.actrow:last-child{border-bottom:0}
 .actdot{width:9px;height:9px;border-radius:50%;background:var(--mute);margin-top:5px;flex:none}.actdot.ok{background:#3ccf91}.actdot.bad{background:#ff6b6b}
 .welcome{display:flex;gap:14px;align-items:center;margin-bottom:14px;padding:14px 18px}.welcome .grow{min-width:0}
+
+/* ---- dropdowns: one custom menu for every select and type-ahead field ---- */
+select:not([multiple]):not([size]),input[data-dd]{appearance:none;-webkit-appearance:none;cursor:pointer;padding-right:32px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%238a98ab' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 11px center;background-size:12px;text-overflow:ellipsis}
+input[data-dd]{cursor:text} select:not([multiple]):not([size]):hover,input[data-dd]:hover{border-color:var(--mute)}
+select:not([multiple]):not([size]).dd-open,input[data-dd].dd-open{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+input[list]::-webkit-calendar-picker-indicator{display:none!important}
+.ddm{position:fixed;z-index:200;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 44px rgba(0,0,0,.42);padding:6px;display:flex;flex-direction:column;overflow:hidden;animation:ddin .12s ease-out}
+@keyframes ddin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.ddm.up{animation-name:ddup} @keyframes ddup{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.ddm .dds{margin:2px 2px 6px;padding:7px 10px;font-size:13px;border-radius:8px;flex:none;cursor:text;background-image:none;padding-right:10px}
+.ddl{overflow:auto;flex:1;min-height:0;outline:none}
+.ddi{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:center;font-size:13.5px;color:var(--ink);line-height:1.3}
+.ddi span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ddi.act{background:var(--accent-soft)} .ddi.sel{color:var(--accent);font-weight:600} .ddi.sel::after{content:"✓";margin-left:auto;font-size:12px}
+.ddi.ph{color:var(--mute)} .ddi.dis{opacity:.4;cursor:default} .ddi mark{background:none;color:var(--accent);font-weight:700}
+.ddg{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--mute);padding:9px 10px 4px;font-weight:700}
+.ddempty{padding:14px 10px;color:var(--mute);font-size:13px;text-align:center}
+
+.tl-chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 2px} .tl-chips .chip{border-radius:999px;margin:0;padding:3px 11px;font-size:12px}
+.tl-grp{display:flex;align-items:center;gap:7px;padding:9px 8px 5px;cursor:pointer;color:var(--mute);font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;user-select:none} .tl-grp b{font-weight:700;flex:none} .tl-grp:hover{color:var(--ink)}
+.tl-n{margin-left:auto;background:var(--soft);border-radius:999px;padding:0 8px;font-size:11px;letter-spacing:0}
 </style>
 </head>
 <body>
@@ -411,6 +444,131 @@ let theme = localStorage.getItem("sigcom-theme") || "auto"; applyTheme(theme);
 addEventListener("DOMContentLoaded", () => { applyTheme(theme); document.getElementById("theme").onclick = () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; localStorage.setItem("sigcom-theme", theme); applyTheme(theme); }; });
 const $ = (s, el = document) => el.querySelector(s);
+
+/* ---------- dropdown menu: replaces the browser's select / datalist popups everywhere ---------- */
+const DD = (() => {
+  let menu = null, st = null, quiet = false;      // quiet: our own picks must not re-open the menu
+  const esc = (t) => String(t);
+  function selectItems(sel) {
+    const out = [];
+    for (const n of sel.children) {
+      if (n.tagName === "OPTGROUP") { out.push({group: n.label}); for (const o of n.children) out.push({value: o.value, label: o.textContent, disabled: o.disabled || n.disabled}); }
+      else if (n.tagName === "OPTION") out.push({value: n.value, label: n.textContent, disabled: n.disabled});
+    }
+    return out;
+  }
+  function listItems(inp) {
+    const dl = document.getElementById(inp.dataset.dl || "");
+    return dl ? [...dl.options].map(o => ({value: o.value, label: o.label && o.label !== o.value ? `${o.value}  ${o.label}` : o.value})) : [];
+  }
+  function close() {
+    if (!menu) return;
+    st.anchor.classList.remove("dd-open"); menu.remove(); menu = null;
+    document.removeEventListener("mousedown", onOutside, true); window.removeEventListener("resize", close); document.removeEventListener("scroll", onScroll, true);
+    st = null;
+  }
+  const onOutside = (e) => { if (menu && !menu.contains(e.target) && e.target !== st.anchor) close(); };
+  const onScroll = (e) => { if (menu && !menu.contains(e.target)) close(); };
+  function position() {
+    const r = st.anchor.getBoundingClientRect(), below = innerHeight - r.bottom - 10, above = r.top - 10;
+    const up = below < 200 && above > below, room = Math.max(140, Math.min(340, up ? above : below));
+    menu.style.minWidth = Math.max(r.width, 180) + "px"; menu.style.maxWidth = Math.min(innerWidth - 20, Math.max(r.width, 420)) + "px";
+    menu.style.maxHeight = room + "px"; menu.classList.toggle("up", up);
+    const left = Math.min(Math.max(8, r.left), innerWidth - menu.offsetWidth - 8);
+    menu.style.left = left + "px";
+    if (up) { menu.style.top = "auto"; menu.style.bottom = (innerHeight - r.top + 6) + "px"; } else { menu.style.bottom = "auto"; menu.style.top = (r.bottom + 6) + "px"; }
+  }
+  function render() {
+    const q = st.query.trim().toLowerCase(); st.view = [];
+    const rows = [];
+    let pendingGroup = null;
+    for (const it of st.items) {
+      if (it.group !== undefined) { pendingGroup = it.group; continue; }
+      if (q && !String(it.label).toLowerCase().includes(q)) continue;
+      if (pendingGroup !== null) { rows.push(h("div", {class: "ddg"}, pendingGroup)); pendingGroup = null; }
+      const i = st.view.push(it) - 1, text = String(it.label), at = q ? text.toLowerCase().indexOf(q) : -1;
+      const label = at >= 0 ? [text.slice(0, at), h("mark", {}, text.slice(at, at + q.length)), text.slice(at + q.length)] : text;
+      const row = h("div", {class: "ddi" + (it.value === st.current ? " sel" : "") + (it.value === "" ? " ph" : "") + (it.disabled ? " dis" : "")}, h("span", {}, label));
+      row.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); if (!it.disabled) pick(it); });
+      row.addEventListener("mousemove", () => { if (st.active !== i) { st.active = i; mark(false); } });
+      it._row = row; rows.push(row);
+    }
+    st.list.replaceChildren(...(rows.length ? rows : [h("div", {class: "ddempty"}, st.kind === "list" ? "Nothing matches - keep typing to use your own value." : "No matches")]));
+    if (st.kind === "select") { if (st.active >= st.view.length || st.active < 0) st.active = Math.max(0, st.view.findIndex(x => x.value === st.current && !x.disabled)); }
+    else st.active = q ? -1 : st.view.findIndex(x => x.value === st.current);    // typing never silently swaps in a suggestion
+    mark(true);
+  }
+  function mark(scroll) {
+    st.view.forEach((it, i) => it._row && it._row.classList.toggle("act", i === st.active));
+    const row = st.view[st.active] && st.view[st.active]._row; if (row && scroll) row.scrollIntoView({block: "nearest"});
+  }
+  function move(d) {
+    if (!st.view.length) return; let i = st.active;
+    for (let n = 0; n < st.view.length; n++) { i = (i + d + st.view.length) % st.view.length; if (!st.view[i].disabled) break; }
+    st.active = i; mark(true);
+  }
+  function pick(it) {
+    const a = st.anchor; close();
+    if (a.tagName === "SELECT") { if (a.value === it.value) { a.focus(); return; } a.value = it.value; a.dispatchEvent(new Event("input", {bubbles: true})); a.dispatchEvent(new Event("change", {bubbles: true})); a.focus(); }
+    else { quiet = true; a.value = it.value; a.dispatchEvent(new Event("input", {bubbles: true})); a.dispatchEvent(new Event("change", {bubbles: true})); quiet = false; }
+  }
+  function open(anchor) {
+    if (menu) { const same = st.anchor === anchor; close(); if (same && anchor.tagName === "SELECT") return; }
+    const kind = anchor.tagName === "SELECT" ? "select" : "list";
+    const items = kind === "select" ? selectItems(anchor) : listItems(anchor);
+    if (!items.length) return;
+    menu = h("div", {class: "ddm"}); st = {anchor, kind, items, query: "", view: [], active: 0, current: anchor.value, list: h("div", {class: "ddl", tabindex: "-1"})};
+    if (kind === "select" && items.filter(x => x.group === undefined).length > 9) {
+      st.search = h("input", {class: "dds", placeholder: "Search…", autocomplete: "off"});
+      st.search.addEventListener("input", () => { st.query = st.search.value; st.active = 0; render(); });
+      menu.append(st.search);
+    }
+    menu.append(st.list); document.body.append(menu);
+    anchor.classList.add("dd-open"); render(); position();
+    menu.addEventListener("keydown", (e) => keys(e));
+    document.addEventListener("mousedown", onOutside, true); window.addEventListener("resize", close); document.addEventListener("scroll", onScroll, true);
+    (st.search || (kind === "select" ? st.list : null))?.focus({preventScroll: true});
+  }
+  function keys(e) {
+    if (!menu) return false;
+    if (e.key === "ArrowDown") move(1); else if (e.key === "ArrowUp") move(-1);
+    else if (e.key === "Home" && !st.search) { st.active = 0; mark(true); } else if (e.key === "End" && !st.search) { st.active = st.view.length - 1; mark(true); }
+    else if (e.key === "Enter" || (e.key === " " && st.kind === "select" && !st.search)) { const it = st.view[st.active]; if (it && !it.disabled) pick(it); else if (st.kind === "list") close(); }
+    else if (e.key === "Escape") { const a = st.anchor; close(); if (a.tagName === "SELECT") a.focus(); }
+    else if (e.key === "Tab") { close(); return false; }
+    else return false;
+    e.preventDefault(); e.stopPropagation(); return true;
+  }
+  const isSel = (el) => el && el.tagName === "SELECT" && !el.multiple && !(el.size > 1);
+  const isList = (el) => el && el.tagName === "INPUT" && (el.hasAttribute("list") || el.dataset.dl);
+  const arm = (el) => { if (!el.dataset.dl) { el.dataset.dl = el.getAttribute("list"); el.removeAttribute("list"); el.setAttribute("data-dd", ""); el.autocomplete = "off"; } };
+  document.addEventListener("mousedown", (e) => {
+    const t = e.target.closest ? e.target.closest("select, input") : null;
+    if (isSel(t)) { if (t.disabled) return; e.preventDefault(); t.focus(); open(t); }
+    else if (isList(t)) { arm(t); }
+  }, true);
+  document.addEventListener("focusin", (e) => { if (isList(e.target)) arm(e.target); });
+  document.addEventListener("click", (e) => { const t = e.target; if (isList(t) && t.dataset.dl && !(menu && st.anchor === t)) { t.dataset.q = ""; open(t); st && (st.query = ""); } });
+  document.addEventListener("input", (e) => {
+    const t = e.target; if (quiet || !isList(t) || !t.dataset.dl) return;
+    if (!(menu && st.anchor === t)) open(t);
+    if (menu && st.anchor === t) { st.query = t.value; st.current = t.value; render(); position(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (menu && st && e.target !== menu && menu.contains(e.target)) return;      // handled by the menu itself
+    if (isSel(t) && !menu && ["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key) && !t.disabled) { e.preventDefault(); open(t); return; }
+    if (isList(t) && t.dataset.dl) {
+      if (!menu && e.key === "ArrowDown") { e.preventDefault(); open(t); return; }
+      if (menu && st.anchor === t) {
+        if (e.key === "Enter" && st.active < 0) { close(); return; }
+        keys(e);
+      }
+    }
+  }, true);
+  document.addEventListener("focusout", (e) => { if (menu && st && st.kind === "list" && e.target === st.anchor) setTimeout(() => { if (menu && st && document.activeElement !== st.anchor && !menu.contains(document.activeElement)) close(); }, 120); });
+  return {open, close};
+})();
 
 /* ---------- tiny DOM helper: children are always text nodes, never HTML ---------- */
 function h(tag, attrs, ...kids) {
@@ -1481,8 +1639,32 @@ function transformBuilder({chain, ctx, onApply}) {
   const flow = h("div", {}), picker = h("div", {}), resBox = h("div", {});
   const colName = (ctx().column || "").trim();
   const sample = h("input", {placeholder: "Value to test"});
-  const rowBox = h("textarea", {spellcheck: false, style: "min-height:64px", placeholder: '{"country": "DE"}',
-    value: (() => { const c = (ctx().columns || []).slice(0, 12); return c.length ? JSON.stringify(Object.fromEntries(c.map(k => [k, ""]))) : ""; })()});
+  // Real rows of the Extract table (loaded with SQL) instead of a hand-typed JSON row.
+  let rowData = {}, sampleRows = [], sampleCols = [], findTimer;
+  const AUDIT = new Set(["_row_id", "_extract_status", "_extract_error", "_extracted_at"]);
+  const rowSel = h("select", {style: "min-width:0;flex:1", onchange: () => pickRow(Number(rowSel.value))});
+  const find = h("input", {placeholder: "Find a row (any value)…", style: "max-width:240px", oninput: () => { clearTimeout(findTimer); findTimer = setTimeout(loadRows, 300); }});
+  const rowInfo = h("div", {}), rowVals = h("div", {});
+  const rowLabel = (r) => { const bits = sampleCols.filter(c => !AUDIT.has(c) && r[c]).slice(0, 3).map(c => String(r[c]).slice(0, 24)); return `${r._row_id ? "#" + r._row_id + "  " : ""}${bits.join(" · ") || "(empty row)"}`; };
+  function pickRow(i) {
+    rowData = sampleRows[i] || {};
+    const key = Object.keys(rowData).find(k => k.toLowerCase() === colName.toLowerCase());
+    if (key !== undefined) sample.value = rowData[key];
+    rowVals.replaceChildren(sampleRows[i] ? h("details", {}, h("summary", {class: "hint"}, "Values of this row"),
+      h("div", {class: "scroll", style: "max-height:160px;margin-top:6px"}, h("table", {}, h("tbody", {}, sampleCols.filter(c => !AUDIT.has(c)).map(c => h("tr", {}, h("td", {style: "color:var(--mute)"}, c), h("td", {}, rowData[c] === "" ? "(empty)" : rowData[c]))))))) : null);
+    schedule();
+  }
+  async function loadRows() {
+    const c = ctx();
+    if (!c.sourceConn || !c.sourceObject) { rowInfo.textContent = "Choose the Extract table first to test with its real rows."; schedule(); return; }
+    try {
+      const r = await api("GET", `/api/connections/${encodeURIComponent(c.sourceConn)}/sample-rows?table=${encodeURIComponent(c.sourceObject)}&q=${encodeURIComponent(find.value.trim())}`);
+      sampleRows = r.rows; sampleCols = r.columns;
+      rowSel.replaceChildren(...(sampleRows.length ? sampleRows.map((x, i) => h("option", {value: i}, rowLabel(x))) : [h("option", {value: ""}, "No matching rows")]));
+      rowInfo.textContent = sampleRows.length ? `Rows from ${c.sourceObject}${find.value.trim() ? ` containing “${find.value.trim()}”` : ""} - pick one to test with` : "";
+      if (sampleRows.length) { rowSel.value = 0; pickRow(0); } else { rowData = {}; rowVals.replaceChildren(); schedule(); }
+    } catch (e) { rowInfo.textContent = "Could not load rows: " + e.message; schedule(); }
+  }
   const specs = () => items.map(i => (i.arg === undefined ? i.name : {[i.name]: i.arg}));
   const show = (v) => (v == null ? "(blank)" : String(v) === "" ? "(empty)" : String(v));
   const schedule = () => { clearTimeout(timer); timer = setTimeout(runPreview, 250); };
@@ -1502,8 +1684,7 @@ function transformBuilder({chain, ctx, onApply}) {
     note = ""; lastSteps = [];
     if (!items.length) { resBox.replaceChildren(); return; }
     if (!sample.value.trim() && !makes) { drawIO(); return; }
-    let row = {};
-    if (rowBox.value.trim()) { try { row = JSON.parse(rowBox.value); } catch { note = 'The sample row must be valid JSON, e.g. {"country": "DE"}'; drawIO(); return; } }
+    const row = rowData;
     try { const r = await api("POST", "/api/transform/preview", {value: sample.value, transforms: specs(), row}); lastSteps = r.steps || []; if (r.error && !lastSteps.length) note = r.error; }
     catch (e) { note = e.message; }
     drawIO();
@@ -1542,14 +1723,15 @@ function transformBuilder({chain, ctx, onApply}) {
     picker.replaceChildren(h("div", {class: "pick"}, h("div", {class: "row"}, h("b", {class: "grow"}, "What do you want to do to the value?"), h("button", {class: "sm", onclick: () => picker.replaceChildren()}, "Close")), search, chips, tiles));
     cat = "Popular"; draw(); search.focus();
   }
-  sample.addEventListener("input", schedule); rowBox.addEventListener("input", schedule);
+  sample.addEventListener("input", schedule);
   const body = h("div", {},
     h("div", {class: "bhelp"}, h("b", {}, "How this works: "), `the value from ${colName ? "“" + colName + "”" : "the source column"} goes through your steps from top to bottom, and the result is written to the target field. Add a step, set it up, and watch the result change under it.`),
     h("div", {class: "bsample"}, h("label", {style: "margin:0"}, `Test value${colName ? " from “" + colName + "”" : ""}`), sample),
-    h("details", {style: "margin-bottom:12px"}, h("summary", {class: "hint"}, "Steps that use other columns? Add a sample row (JSON)"), rowBox),
+    h("div", {class: "bsample", style: "margin-bottom:12px"}, h("label", {style: "margin:0"}, "Test with a real row"), rowInfo,
+      h("div", {class: "row", style: "align-items:center;gap:8px;flex-wrap:nowrap"}, rowSel, find), rowVals),
     h("label", {style: "margin:12px 0 6px"}, "2. Steps"), flow,
     h("div", {style: "margin-top:10px"}, h("button", {class: "primary", onclick: drawPicker}, "+ Add a step"), picker), resBox);
-  drawFlow(); runPreview();
+  drawFlow(); loadRows();
   modal("Edit transformations", body, [{label: "Cancel"}, {label: "Apply", primary: true, onclick: () => { onApply(specs()); }}], true);
   if (!items.length) drawPicker();
 }
@@ -2107,33 +2289,64 @@ function viewDatabase(_, main) {
   const runBtn = h("button", {class: "primary", onclick: () => runIt()}, "▶  Run");
   const snip = h("select", {class: "ed-snip", onchange: () => { const s = SNIPPETS.find(x => x[0] === snip.value); snip.value = ""; if (s) ed.setSql(s[2]); }},
     h("option", {value: ""}, "Snippets…"), SNIPPETS.map(s => h("option", {value: s[0], title: s[1]}, s[0])));
-  const toolbar = h("div", {class: "ed-tools"}, runBtn, snip, h("button", {onclick: () => { ed.setSql(""); out.replaceChildren(); }}, "Clear"), h("span", {class: "grow"}), hint);
+  const histKey = () => "sigcom-sqlhist-" + st.conn;
+  const getHist = () => { try { return JSON.parse(localStorage.getItem(histKey()) || "[]"); } catch { return []; } };
+  const hist = h("select", {class: "ed-snip", title: "Queries you ran before", onchange: () => { const i = Number(hist.value); hist.value = ""; const q = getHist()[i]; if (q) ed.setSql(q); }});
+  function drawHist() { hist.replaceChildren(h("option", {value: ""}, "History…"), ...getHist().map((q, i) => h("option", {value: i}, q.replace(/\s+/g, " ").slice(0, 70)))); }
+  function pushHistory(sql) { const list = [sql, ...getHist().filter(x => x !== sql)].slice(0, 20); localStorage.setItem(histKey(), JSON.stringify(list)); drawHist(); }
+  const toolbar = h("div", {class: "ed-tools"}, runBtn, snip, hist, h("button", {onclick: () => { ed.setSql(""); out.replaceChildren(); }}, "Clear"), h("span", {class: "grow"}), hint);
 
-  const tlist = h("div", {class: "tl"}), tcount = h("span", {class: "hint", style: "margin:0"});
-  async function loadTables() {
-    tlist.replaceChildren(h("div", {class: "hint", style: "padding:8px"}, "Loading…"));
-    try { const r = await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/objects`); st.tables = r.objects || []; st.kinds = r.kinds || {}; drawTables(); }
-    catch (e) { tlist.replaceChildren(h("div", {class: "note err", style: "margin:6px"}, e.message)); }
+  const tlist = h("div", {class: "tl"}), tcount = h("span", {class: "hint", style: "margin:0"}), stamp = h("span", {class: "hint", style: "margin:0;font-size:11px"});
+  st.show = "all"; st.collapsed = new Set(); st.kinds = {};
+  const kindOf = (t) => (st.kinds || {})[t] || (/^stg_/i.test(t) ? "ext" : /^(inj|rdy)_/i.test(t) ? "load" : "other");
+  async function loadTables(quiet) {
+    if (!quiet) tlist.replaceChildren(h("div", {class: "hint", style: "padding:8px"}, "Loading…"));
+    try {
+      const r = await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/objects`);
+      st.tables = r.objects || []; st.kinds = r.kinds || {}; stamp.textContent = "updated " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+      drawTables();
+    } catch (e) { if (!quiet) tlist.replaceChildren(h("div", {class: "note err", style: "margin:6px"}, e.message)); }
   }
+  const chipsBox = h("div", {class: "tl-chips"});
   function drawTables() {
-    const q = st.filter.toLowerCase(), rows = st.tables.filter(t => !q || t.toLowerCase().includes(q));
-    tcount.textContent = `${st.tables.length} table${st.tables.length === 1 ? "" : "s"}`;
-    if (!rows.length) return tlist.replaceChildren(h("div", {class: "hint", style: "padding:10px"}, st.tables.length ? "No table matches." : "No tables yet. Run an Extract, or create one with SQL."));
-    tlist.replaceChildren(...rows.map(t => {
-      const cols = h("div", {class: "tl-cols", style: "display:none"}); let loaded = false;
-      const caret = h("span", {class: "tl-caret"}, "▸");
-      const kind = (st.kinds || {})[t] || (/^stg_/.test(t) ? "ext" : /^(inj|rdy)_/.test(t) ? "load" : "");
-      const head = h("div", {class: "tl-item"}, caret, h("span", {class: "tl-name", title: "Click to preview", onclick: () => { ed.setSql(`SELECT *\nFROM ${t}\nLIMIT 100;`); runIt(); }}, t),
-        kind ? h("span", {class: "tl-tag " + kind}, kind === "ext" ? "extract" : "load") : null,
-        h("button", {class: "sm tl-btn", title: "Show columns", onclick: async () => {
-          const open = cols.style.display === "none"; cols.style.display = open ? "" : "none"; caret.textContent = open ? "▾" : "▸";
-          if (open && !loaded) { loaded = true; cols.replaceChildren(h("div", {class: "hint"}, "Loading…"));
-            try { const f = (await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/fields?object=${encodeURIComponent(t)}`)).fields || [];
-              cols.replaceChildren(...f.map(x => h("div", {class: "tl-col", title: "Click to insert", onclick: () => { ed.ta.focus(); document.execCommand("insertText", false, x.name); }}, h("span", {}, x.name), h("span", {class: "tp"}, String(x.type || "").toLowerCase().slice(0, 14)))));
-            } catch (e) { cols.replaceChildren(h("div", {class: "hint"}, e.message)); } } }}, "cols"));
-      return h("div", {}, head, cols);
-    }));
+    const q = st.filter.toLowerCase(), all = st.tables, count = (k) => all.filter(t => k === "all" || kindOf(t) === k).length;
+    tcount.textContent = `${all.length} table${all.length === 1 ? "" : "s"}`;
+    chipsBox.replaceChildren(...[["all", "All"], ["ext", "Extract"], ["load", "Load"], ["other", "Other"]].filter(([k]) => k === "all" || count(k)).map(([k, label]) =>
+      h("button", {class: "chip" + (st.show === k ? " on" : ""), onclick: () => { st.show = k; drawTables(); }}, `${label} ${count(k)}`)));
+    const rows = all.filter(t => (st.show === "all" || kindOf(t) === st.show) && (!q || t.toLowerCase().includes(q)));
+    if (!rows.length) return tlist.replaceChildren(h("div", {class: "hint", style: "padding:10px"}, all.length ? "No table matches." : "No tables yet. Run an Extract, or create one with SQL."));
+    const groups = [["ext", "Extract tables", "stg_"], ["load", "Load tables", "inj_"], ["other", "Other tables", ""]];
+    const out2 = [];
+    for (const [k, title] of groups) {
+      const list = rows.filter(t => kindOf(t) === k); if (!list.length) continue;
+      const shut = st.collapsed.has(k) && !q;
+      out2.push(h("div", {class: "tl-grp", onclick: () => { st.collapsed.has(k) ? st.collapsed.delete(k) : st.collapsed.add(k); drawTables(); }},
+        h("span", {}, shut ? "▸" : "▾"), h("b", {}, title), h("span", {class: "tl-n"}, list.length)));
+      if (!shut) list.forEach(t => out2.push(tableRow(t, k)));
+    }
+    tlist.replaceChildren(...out2);
   }
+  function tableRow(t, kind) {
+    const cols = h("div", {class: "tl-cols", style: "display:none"}); let loaded = false;
+    const caret = h("span", {class: "tl-caret"}, "▸");
+    const head = h("div", {class: "tl-item"}, caret, h("span", {class: "tl-name", title: "Click to preview the first 100 rows", onclick: () => { ed.setSql(`SELECT *\nFROM ${t}\nLIMIT 100;`); runIt(); }}, t),
+      h("button", {class: "sm tl-btn", title: "Show columns", onclick: async () => {
+        const open = cols.style.display === "none"; cols.style.display = open ? "" : "none"; caret.textContent = open ? "▾" : "▸";
+        if (open && !loaded) { loaded = true; cols.replaceChildren(h("div", {class: "hint"}, "Loading…"));
+          try { const f = (await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/fields?object=${encodeURIComponent(t)}`)).fields || [];
+            cols.replaceChildren(...f.map(x => h("div", {class: "tl-col", title: "Click to insert", onclick: () => { ed.ta.focus(); document.execCommand("insertText", false, x.name); }}, h("span", {}, x.name), h("span", {class: "tp"}, String(x.type || "").toLowerCase().slice(0, 14)))));
+          } catch (e) { cols.replaceChildren(h("div", {class: "hint"}, e.message)); } } }}, "cols"),
+      h("button", {class: "sm tl-btn tl-del", title: `Delete table ${t}`, onclick: () => modal("Delete table?", h("div", {},
+        h("p", {style: "margin:0 0 8px"}, "This permanently deletes ", h("span", {class: "tablename"}, t), ` from ${st.conn}, with all of its rows.`),
+        h("p", {class: "hint", style: "margin:0"}, kind === "ext" ? "You can create it again by running the Extract again." : "It cannot be undone.")),
+        [{label: "Cancel"}, {label: "Delete table", danger: true, onclick: async () => {
+          try { await api("DELETE", `/api/connections/${encodeURIComponent(st.conn)}/tables/${encodeURIComponent(t)}`); toast(`Deleted ${t}`); } catch (e) { toast(e.message); return true; }
+          loadTables(true); }}])}, "🗑"));
+    return h("div", {}, head, cols);
+  }
+  // keep the list current: Extract / Transform / SQL run elsewhere create tables while this page is open
+  const live = setInterval(() => { if (!document.body.contains(tlist)) return clearInterval(live); if (!st.busy && !document.hidden) loadTables(true); }, 15000);
+  addEventListener("focus", () => { if (document.body.contains(tlist)) loadTables(true); });
   const out = h("div");
   async function runIt() {
     if (st.busy) return;
@@ -2141,19 +2354,21 @@ function viewDatabase(_, main) {
     st.busy = true; runBtn.disabled = true; runBtn.textContent = "Running…"; const t0 = performance.now();
     try {
       const r = await api("POST", `/api/connections/${encodeURIComponent(st.conn)}/sql`, {sql}); out.replaceChildren(sqlResultView(r, performance.now() - t0));
-      if (/\b(create|drop|alter|rename|truncate)\b/i.test(sql)) loadTables();
+      pushHistory(sql);
+      if (/\b(create|drop|alter|rename|truncate)\b/i.test(sql)) loadTables(true);
     } catch (e) { out.replaceChildren(sqlError(e.message)); }
     st.busy = false; runBtn.disabled = false; runBtn.textContent = "▶  Run";
   }
-  sel.addEventListener("change", () => { st.conn = sel.value; st.filter = ""; ed.load(key()); out.replaceChildren(); loadTables(); });
+  sel.addEventListener("change", () => { st.conn = sel.value; st.filter = ""; ed.load(key()); out.replaceChildren(); drawHist(); loadTables(); });
   const side = h("aside", {class: "dbside"}, h("div", {class: "sc"}, h("div", {class: "sc-h", style: "padding:12px 16px"}, h("b", {}, "Tables"), h("span", {class: "grow"}), tcount,
       h("button", {class: "sm", title: "Reload the table list", onclick: () => loadTables()}, "↻")),
-    h("div", {style: "padding:10px 12px 0"}, h("input", {class: "search", style: "margin:0;max-width:none", placeholder: "Filter tables…", oninput: (e) => { st.filter = e.target.value; drawTables(); }})), tlist));
+    h("div", {style: "padding:10px 12px 0"}, h("input", {class: "search", style: "margin:0;max-width:none", placeholder: "Filter tables…", oninput: (e) => { st.filter = e.target.value; drawTables(); }}), chipsBox),
+    tlist, h("div", {style: "padding:0 16px 10px;text-align:right"}, stamp)));
   main.append(h("div", {style: "width:min(420px,100%);margin:0 0 14px"}, picker),
     h("div", {class: "dbwrap"}, side, h("div", {class: "stack"}, h("div", {class: "ed-card"}, toolbar, ed.el), out,
       h("div", {class: "tips"}, h("b", {}, "Two tables per object: "), h("span", {class: "tl-tag ext"}, "extract"), " ", h("code", {}, "stg_<system>_<object>"), " holds the raw data · ",
         h("span", {class: "tl-tag load"}, "load"), " ", h("code", {}, "inj_<target object>"), " holds the transformed, target-ready values. Statements separated by ", h("code", {}, ";"), " run as one transaction - if one fails, none are saved."))));
-  updateHint(); loadTables();
+  updateHint(); drawHist(); loadTables();
 }
 
 /* ---------- Transform: Extract table -> Load table (visual rules or SQL) ---------- */
@@ -2167,7 +2382,7 @@ async function viewTransform(_, main) {
     h("button", {class: "primary", onclick: () => editConnection(null)}, "+ Add connection")));
   let pre = null; try { pre = JSON.parse(sessionStorage.getItem("sigcom-tx-src") || "null"); } catch {} sessionStorage.removeItem("sigcom-tx-src");
   const P0 = pipe(); if (!pre && P0.stg && P0.db) pre = {conn: P0.db, table: P0.stg};
-  const st = {rows: [], srcCols: [], tgtFields: [], base: null, notes: [], filter: "", busy: false, built: null};
+  const st = {rows: [], srcCols: [], tgtFields: [], base: null, notes: [], filter: "", show: "all", busy: false, built: null};
   const dbPick = connPicker(dbs, pre && dbs.some(c => c.name === pre.conn) ? pre.conn : dbs[0].name);
   const tgtPick = connPicker(tgts, P0.tgt && tgts.some(c => c.name === P0.tgt.conn) ? P0.tgt.conn : tgts.some(c => c.name === S.state.defaults.target) ? S.state.defaults.target : tgts[0].name), dbSel = dbPick.sel, tgtSel = tgtPick.sel;
   const tbl = h("input", {list: "dl-tx-tbl", value: pre ? pre.table : "", placeholder: "Extract table", oninput: () => { st.rows = []; drawAll(); }});
@@ -2223,30 +2438,48 @@ async function viewTransform(_, main) {
   const used = (r) => r.source || (r.constant !== undefined && r.constant !== "");
   const openReq = () => st.rows.filter(r => r.required && !used(r)).length, mapped = () => st.rows.filter(used).length;
   const tfNames = (r) => (r.transforms || []).map(t => typeof t === "string" ? t : Object.keys(t)[0]);
+  const fixedMode = new WeakSet();     // rows the user switched to "type a fixed value" (kept out of the saved mapping)
   function drawVisual() {
     if (!st.rows.length) return visual.replaceChildren(h("div", {class: "hint", style: "padding:6px 0 2px"}, "Choose the Extract table and the target object, then click “Match fields automatically”."));
-    const srcOpts = (cur) => [h("option", {value: ""}, "- fixed value / not mapped -"), ...st.srcCols.map(c => h("option", {value: c, selected: c === cur}, c))];
-    const addSel = h("select", {style: "max-width:260px", onchange: () => { if (addSel.value) { st.rows.push({source: "", target: addSel.value}); drawVisual(); drawSummary(); } }}, h("option", {value: ""}, "+ add a target field…"),
+    const addSel = h("select", {style: "max-width:230px", onchange: () => { if (addSel.value) { st.rows.push({source: "", target: addSel.value}); drawVisual(); drawSummary(); } }}, h("option", {value: ""}, "+ Add a target field…"),
       st.tgtFields.filter(f => !st.rows.some(r => r.target === f.name)).map(f => h("option", {value: f.name}, f.name + (f.required ? "  (required)" : ""))));
-    const q = st.filter.toLowerCase(), list = h("div", {style: "max-height:52vh;overflow:auto;margin-top:10px;padding-right:4px"});
+    const q = st.filter.toLowerCase(), list = h("div", {style: "max-height:52vh;overflow:auto;padding-right:4px"});
     const tag = (r) => used(r) ? "ok" : r.required ? "need" : "";
-    st.rows.filter(r => !q || r.target.toLowerCase().includes(q) || (r.source || "").toLowerCase().includes(q)).forEach(r => {
+    const show = (r) => st.show === "open" ? !used(r) : st.show === "mapped" ? used(r) : true;
+    const chips = {}, chipText = {all: () => `All ${st.rows.length}`, open: () => `Needs attention ${st.rows.filter(r => r.required && !used(r)).length}`, mapped: () => `Mapped ${mapped()}`};
+    st.rows.filter(r => show(r) && (!q || r.target.toLowerCase().includes(q) || (r.source || "").toLowerCase().includes(q))).forEach(r => {
       const tf = st.tgtFields.find(f => f.name === r.target) || {}, row = h("div", {class: "mrow tx " + tag(r)});
-      const cst = h("input", {class: "cst", placeholder: "fixed value", value: r.constant ?? "", style: r.source ? "display:none" : "", oninput: () => { r.constant = cst.value; row.className = "mrow tx " + tag(r); drawSummary(); }});
-      const sel = h("select", {onchange: () => { r.source = sel.value; cst.style.display = r.source ? "none" : ""; row.className = "mrow tx " + tag(r); drawSummary(); }}, srcOpts(r.source));
+      const refresh = () => { row.className = "mrow tx " + tag(r); for (const k in chips) chips[k].textContent = chipText[k](); drawSummary(); };
+      const fixed = !r.source && (fixedMode.has(r) || (r.constant !== undefined && r.constant !== ""));
+      let left;
+      if (fixed) {
+        const cst = h("input", {class: "cst", placeholder: "Type the fixed value", value: r.constant ?? "", oninput: () => { r.constant = cst.value; refresh(); }});
+        left = h("div", {class: "mleft"}, cst, h("button", {class: "sm ghost", title: "Use a source column instead", onclick: () => { fixedMode.delete(r); r.constant = undefined; drawVisual(); drawSummary(); }}, "↩"));
+      } else {
+        const sel = h("select", {onchange: () => {
+          if (sel.value === "__fixed__") { fixedMode.add(r); r.source = ""; drawVisual(); drawSummary(); return; }
+          r.source = sel.value; if (r.source) r.constant = undefined; refresh(); }},
+          h("option", {value: ""}, "Choose source column…"), st.srcCols.map(c => h("option", {value: c, selected: c === r.source}, c)), h("option", {value: "__fixed__"}, "✎ Type a fixed value…"));
+        left = h("div", {class: "mleft"}, sel);
+      }
       const fx = h("button", {class: "sm fx" + (tfNames(r).length ? " on" : ""), title: "Build conversions: trim, dates, value lists, splits…", onclick: () => {
         transformBuilder({chain: r.transforms || [], ctx: () => ({sourceConn: dbSel.value, sourceObject: tbl.value.trim(), column: r.source || "", columns: st.srcCols,
           targetConn: tgtSel.value, targetObject: tobj.value.trim(), targetField: r.target}),
           onApply: (specs) => { r.transforms = specs && specs.length ? specs : undefined; drawVisual(); drawSummary(); }}); }}, tfNames(r).length ? `ƒx ${tfNames(r).length}` : "ƒx");
-      row.append(h("div", {class: "mleft"}, sel, cst), h("div", {class: "marrow"}, "→"), h("div", {class: "mtgt"}, h("b", {}, r.target), r.required ? h("span", {class: "badge err"}, "required") : null, tf.type ? h("span", {class: "tp"}, tf.type) : null,
-        tfNames(r).length ? h("div", {class: "hint", style: "margin:2px 0 0"}, "ƒx " + tfNames(r).join(" → ")) : null), fx,
-        h("button", {class: "sm", title: "Remove this field", onclick: () => { st.rows = st.rows.filter(x => x !== r); drawVisual(); drawSummary(); }}, "✕"));
+      row.append(left, h("div", {class: "marrow"}, "→"),
+        h("div", {class: "mtgt"}, h("div", {class: "mt1"}, h("b", {}, r.target), tf.type ? h("span", {class: "mchip"}, tf.type) : null,
+            r.required ? h("span", {class: used(r) ? "mchip" : "badge err"}, "required") : null),
+          tfNames(r).length ? h("div", {class: "mfx"}, "ƒx " + tfNames(r).join(" → ")) : null),
+        fx, h("button", {class: "sm ghost rm", title: "Remove this field", onclick: () => { st.rows = st.rows.filter(x => x !== r); drawVisual(); drawSummary(); }}, "✕"));
       list.append(row);
     });
+    if (!list.children.length) list.append(h("div", {class: "hint", style: "padding:14px 4px"}, st.show === "open" ? "Nothing needs attention - every required field is set." : "No fields match."));
+    const chip = (k) => chips[k] = h("button", {class: "chip" + (st.show === k ? " on" : ""), onclick: () => { st.show = k; drawVisual(); }}, chipText[k]());
     visual.replaceChildren(
-      h("div", {class: "row", style: "align-items:center"}, h("span", {class: "badge " + (openReq() ? "warn" : "ok")}, `${mapped()} field${mapped() === 1 ? "" : "s"} set` + (openReq() ? ` · ${openReq()} required open` : "")), h("span", {class: "grow"}),
-        h("input", {class: "search", style: "margin:0;max-width:200px", placeholder: "Filter fields…", value: st.filter, oninput: (e) => { st.filter = e.target.value; drawVisual(); }}), addSel),
-      (st.notes || []).slice(0, 2).map(n => h("div", {class: "hint"}, "• " + n)), list);
+      h("div", {class: "mbar"}, chip("all"), chip("open"), chip("mapped"), h("span", {class: "grow"}),
+        h("input", {class: "search", style: "margin:0;max-width:170px", placeholder: "Filter fields…", value: st.filter, oninput: (e) => { st.filter = e.target.value; drawVisual(); }}), addSel),
+      (st.notes || []).length ? h("div", {class: "minfo"}, h("span", {}, "ⓘ"), h("div", {}, (st.notes || []).slice(0, 2).join(" "))) : null,
+      h("div", {class: "mhead"}, h("span", {}, "Source column"), h("span", {}), h("span", {}, "Target field"), h("span", {})), list);
   }
   function genSql() {
     const name = loadName() || "inj_table", t = tbl.value.trim(), qs = (v) => "'" + String(v).replace(/'/g, "''") + "'";

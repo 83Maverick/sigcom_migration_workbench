@@ -661,6 +661,37 @@ def table_rows(conn, table: str, max_rows: int = 200000) -> tuple[list[str], lis
     return order, data
 
 
+def drop_table(conn, table: str) -> None:
+    """Delete one table from a SQL connection (the Database page's delete button)."""
+    sql = _sql_connector(conn)
+    if not _sa().inspect(sql.engine).has_table(table, schema=sql.schema):
+        raise ConnectorError(f"Table '{table}' does not exist in {conn.name}")
+    quote = sql.engine.dialect.identifier_preparer.quote
+    with sql.engine.begin() as db:
+        db.exec_driver_sql(f"DROP TABLE {quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}")
+    log.info("Dropped table %s in %s", table, conn.name)
+
+
+def sample_rows(conn, table: str, q: str = "", limit: int = 15) -> dict:
+    """A few real rows of a table (optionally those containing ``q`` in any column), for testing transformations.
+    Audit columns come first, then the data."""
+    sql = _sql_connector(conn)
+    sa = _sa()
+    if not sa.inspect(sql.engine).has_table(table, schema=sql.schema):
+        raise ConnectorError(f"Table '{table}' does not exist in {conn.name}")
+    t = sa.Table(table, sa.MetaData(), schema=sql.schema, autoload_with=sql.engine)
+    stmt = sa.select(t)
+    q = (q or "").strip()
+    if q:
+        stmt = stmt.where(sa.or_(*[sa.cast(c, sa.String).ilike(f"%{q}%") for c in t.columns]))
+    names = [c.name for c in t.columns]
+    with sql.engine.connect() as db:
+        rows = [dict(zip(names, ("" if v is None else str(v) for v in r))) for r in db.execute(stmt.limit(max(1, min(limit, 100)))).fetchall()]
+    first = [c for c in (ROW_ID, EXTRACT_STATUS) if c in names]
+    last = [c for c in (EXTRACT_ERROR, EXTRACT_MARK) if c in names]
+    return {"columns": first + [c for c in names if c not in first and c not in last] + last, "rows": rows}
+
+
 def table_kinds(conn) -> dict[str, str]:
     """Which tables are extracts ("ext") or load tables ("load"). The name prefix decides (``stg_`` = extract,
     ``inj_`` = load); a table with neither prefix is judged by its marker column instead."""
