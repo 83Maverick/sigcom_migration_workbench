@@ -7,6 +7,7 @@ Secrets typed into the UI are written to ``.env``; the YAML only ever holds ``${
 """
 from __future__ import annotations
 
+import collections
 import io
 import json
 import logging
@@ -42,6 +43,40 @@ log = logging.getLogger("sigcom.web")
 STATIC = Path(__file__).parent / "static"
 KEEP = "__keep__"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+class LogBuffer(logging.Handler):
+    """Keeps the last few thousand log lines in memory so the UI can show the server log (also when SMW runs
+    without a console window). Each line gets a sequence number so the page can ask for 'only what is new'."""
+
+    def __init__(self, capacity: int = 3000):
+        super().__init__(logging.INFO)
+        self.lines: "collections.deque[tuple[int, str]]" = collections.deque(maxlen=capacity)
+        self.seq = 0
+        self._lock2 = threading.Lock()
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = self.format(record)
+        except Exception:
+            return
+        with self._lock2:
+            for part in text.splitlines() or [""]:
+                self.seq += 1
+                self.lines.append((self.seq, part))
+
+    def since(self, seq: int, limit: int = 1000) -> dict:
+        with self._lock2:
+            rows = [(n, t) for n, t in self.lines if n > seq]
+            first = self.lines[0][0] if self.lines else 1
+        if len(rows) > limit:
+            rows = rows[-limit:]
+        return {"lines": [t for _, t in rows], "next": rows[-1][0] if rows else max(seq, self.seq),
+                "dropped": seq > 0 and seq < first - 1}
+
+
+LOG_BUFFER = LogBuffer()
 
 
 class ApiError(Exception):
@@ -505,6 +540,16 @@ class App(ToolsMixin):
         except ConfigError as exc:
             raise ApiError(str(exc), 409) from None
 
+    def server_log(self, q: dict) -> dict:
+        self.require_admin()
+        try:
+            since = int((q.get("since") or ["0"])[0])
+        except ValueError:
+            since = 0
+        out = LOG_BUFFER.since(since)
+        out["log_file"] = str(Path("output") / "smw-server.log") if (Path("output") / "smw-server.log").exists() else ""
+        return out
+
     def stop_server(self, body: dict) -> dict:
         """Shut the whole tool down (administrators only). Refuses while a job is running unless forced."""
         self.require_admin()
@@ -674,6 +719,7 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/draft", lambda m, q, b: app.draft(b)),
         R("POST", r"/api/mapping/render", lambda m, q, b: {"text": render_yaml(b.get("mapping") or {})}),
         R("POST", r"/api/mapping/parse", lambda m, q, b: _parse_text(b)),
+        R("GET", r"/api/server/log", lambda m, q, b: app.server_log(q)),
         R("POST", r"/api/server/stop", lambda m, q, b: app.stop_server(b)),
         R("POST", r"/api/jobs", lambda m, q, b: app.start_job(b)),
         R("POST", r"/api/jobs/([a-f0-9]+)/cancel", lambda m, q, b: app.cancel_job(m[0])),
@@ -900,9 +946,12 @@ def create_server(settings_path: str, host: str = "127.0.0.1", port: int = 8765)
         root.setLevel(logging.INFO)
     if str(Path.cwd()) not in sys.path:
         sys.path.insert(0, str(Path.cwd()))
+    if LOG_BUFFER not in root.handlers:
+        root.addHandler(LOG_BUFFER)
     app = App(settings_path)
     load_plugins(app.settings())
     server = ThreadingHTTPServer((host, port), make_handler(app, port))
+    logging.getLogger("sigcom.server").info("%s started on %s:%s (settings: %s)", TOOL_NAME, host, port, settings_path)
     server.app = app  # type: ignore[attr-defined]
     app.httpd = server
     return server

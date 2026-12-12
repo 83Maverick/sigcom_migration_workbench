@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -297,6 +298,8 @@ class Auth:
 
     # ------------------------------------------------------------------ audit trail
     def audit(self, user: str, action: str, detail: str = "") -> None:
+        logging.getLogger("sigcom.audit").log(logging.WARNING if "failed" in action else logging.INFO,
+                                              "%s %s%s", user or "-", action, f" - {detail}" if detail else "")
         try:
             self.audit_path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, self.audit_path.open("a", encoding="utf-8") as fh:

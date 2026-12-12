@@ -490,6 +490,7 @@ body{background:var(--bg);font-feature-settings:"cv11","ss01";letter-spacing:-.0
 .top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
   background:linear-gradient(90deg,var(--c-extract) 0 25%,var(--c-transform) 25% 50%,var(--c-load) 50% 75%,var(--c-results) 75% 100%)}
 .top button{border-radius:9px;border-color:rgba(255,255,255,.18)}
+.top button#logbtn{margin-right:2px}
 .top button.quit{border-color:rgba(255,120,120,.45);color:#ffb4b4} .top button.quit:hover{background:rgba(239,68,68,.25);border-color:#f87171;color:#fff}
 .top button.new{background:linear-gradient(135deg,var(--c-extract),var(--c-transform));border:0;color:#fff;box-shadow:0 2px 10px rgba(91,102,255,.45)}
 .avatar{background:linear-gradient(135deg,var(--c-transform),var(--c-explorer));box-shadow:0 0 0 2px rgba(255,255,255,.15)}
@@ -601,6 +602,7 @@ nav .foot span:not(.uav){display:block;font-size:11px;color:var(--mute)}
   <div class="grow"></div><div class="env" id="ver"></div>
   <button id="theme" title="Switch light / dark theme"></button>
   <button class="new" onclick="newAsset()">+ New…</button>
+  <button id="logbtn" title="Show the server log" onclick="serverLog()" style="display:none">▤ Log</button>
   <button id="quit" class="quit" title="Stop the SMW server" onclick="quitServer()" style="display:none">⏻ Quit</button>
   <div class="avatar" id="me" title="Account" onclick="accountMenu()">?</div>
 </header>
@@ -875,6 +877,7 @@ function paintUser() {
   if (u.must_change) forcePasswordChange();
   $("#nav-users").style.display = u.role === "admin" ? "" : "none";
   $("#quit").style.display = u.role === "admin" ? "" : "none";
+  $("#logbtn").style.display = u.role === "admin" ? "" : "none";
   $("#navfoot").replaceChildren(avatarEl(u, 30), h("div", {style: "min-width:0"}, h("b", {title: u.username}, u.full_name || u.username),
     h("span", {}, `${u.role === "admin" ? "Administrator" : "User"} · v${S.state.version}`)));
 }
@@ -885,6 +888,34 @@ function accountMenu() {
      ...(u.role === "admin" ? [{label: "Quit SMW", danger: true, onclick: () => { setTimeout(quitServer, 0); }}] : []),
      {label: "Sign out", primary: true, onclick: async () => { try { await api("POST", "/api/auth/logout"); } catch {} S.state = null; $("#main").replaceChildren(); showLogin(); }},
      {label: "Close"}]);
+}
+/* Server log viewer: live tail of what the SMW server itself prints (also when it runs without a console window) */
+function serverLog() {
+  const view = h("div", {class: "log", style: "height:55vh;margin:6px 0 0"}, "Loading…");
+  const status = h("span", {class: "hint", style: "margin:0"}, ""), follow = h("input", {type: "checkbox", checked: true}), errOnly = h("input", {type: "checkbox", onchange: (e) => view.classList.toggle("errs", e.target.checked)});
+  let next = 0, alive = true, first = true;
+  const lines = () => [...view.children].map(d => d.textContent).join("\n");
+  const cls = (t) => / (ERROR|CRITICAL) /.test(t) ? "E" : / WARNING /.test(t) ? "W" : "";
+  async function tick() {
+    if (!alive || !view.isConnected) { alive = false; return; }
+    try {
+      const r = await api("GET", `/api/server/log?since=${next}`);
+      if (first) { view.replaceChildren(); first = false; }
+      next = r.next;
+      for (const t of r.lines) view.append(h("div", {class: cls(t)}, t));
+      while (view.children.length > 3000) view.firstChild.remove();
+      if (!view.children.length) view.append(h("div", {}, "No messages yet. Server messages appear here as they happen."));
+      if (r.lines.length && follow.checked) view.scrollTop = view.scrollHeight;
+      status.textContent = `${view.children.length} line(s)` + (r.log_file ? ` · also saved in ${r.log_file}` : "");
+    } catch (e) { status.textContent = e.message; }
+    setTimeout(tick, 1500);
+  }
+  modal("Server log", h("div", {}, h("div", {class: "toolbar"}, status, h("span", {class: "grow"}),
+    h("label", {}, errOnly, "Errors & warnings only"), h("label", {}, follow, "Follow"),
+    h("button", {class: "sm", onclick: async () => { await navigator.clipboard.writeText(lines()); toast("Log copied"); }}, "Copy"),
+    h("button", {class: "sm", onclick: () => { const a = h("a", {href: URL.createObjectURL(new Blob([lines()], {type: "text/plain"})), download: "smw-server.log"}); a.click(); }}, "Download"),
+    h("button", {class: "sm", onclick: () => view.replaceChildren()}, "Clear view")), view), [{label: "Close", onclick: () => { alive = false; }}], true);
+  tick();
 }
 async function quitServer() {
   let running = false;
