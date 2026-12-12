@@ -398,6 +398,26 @@ input[list]::-webkit-calendar-picker-indicator{display:none!important}
 .tl-chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 2px} .tl-chips .chip{border-radius:999px;margin:0;padding:3px 11px;font-size:12px}
 .tl-grp{display:flex;align-items:center;gap:7px;padding:9px 8px 5px;cursor:pointer;color:var(--mute);font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;user-select:none} .tl-grp b{font-weight:700;flex:none} .tl-grp:hover{color:var(--ink)}
 .tl-n{margin-left:auto;background:var(--soft);border-radius:999px;padding:0 8px;font-size:11px;letter-spacing:0}
+
+/* ---- SQL workbench polish ---- */
+.wbhead{align-items:center}
+.dbwrap{grid-template-columns:290px minmax(0,1fr);gap:18px}
+.dbside .sc{border-radius:16px;overflow:hidden}
+.tl{padding:4px 8px 10px;max-height:64vh}
+.tl-item{padding:5px 6px 5px 8px;gap:9px;min-height:34px;border-radius:9px;border:1px solid transparent}
+.tl-item:hover{background:var(--soft)} .tl-item.on{background:var(--accent-soft);border-color:var(--accent)}
+.tl-ic{display:grid;place-items:center;color:var(--mute);flex:none} .tl-ic.ext{color:#4da3ff} .tl-ic.load{color:var(--ok)}
+.ib{width:28px;height:28px;padding:0!important;margin:0;border-radius:8px;display:inline-grid;place-items:center;border:0;background:transparent;color:var(--mute);box-shadow:none;opacity:0;transition:opacity .12s,background .12s,color .12s;flex:none}
+.tl-item:hover .ib,.tl-item.open .ib,.ib:focus-visible,.ib.show{opacity:1}
+.ib:hover{background:var(--line);color:var(--ink);border:0}
+.ib.ibd:hover{background:rgba(229,72,77,.16);color:#ff6b70}
+.ib.show{border:1px solid var(--line)} .ib.show:hover{border:1px solid var(--line)}
+.ico{display:inline-grid;place-items:center;line-height:0}
+.tl-cols{margin:2px 0 8px 31px}
+.ed-tools{padding:10px 12px;gap:8px;flex-wrap:wrap}
+.ed-foot{padding:6px 14px;border-top:1px solid #1a2a43;background:#0b1523;text-align:right}.ed-foot .hint{color:#51658a!important;font-size:11.5px}
+.ed-tools .primary{padding:7px 18px;font-weight:650;border-radius:10px;white-space:nowrap;flex:none} .ed-tools select{border-radius:10px;padding-top:7px;padding-bottom:7px;width:auto;min-width:0;max-width:200px;flex:0 1 150px}
+.ed-tools>button:not(.primary){border-radius:10px;background:transparent}
 </style>
 </head>
 <body>
@@ -803,6 +823,7 @@ const routes = [
 const CRUMBS = {connections: "Connections", mappings: "Mappings", mapping: "Mappings", run: "Batch Run", results: "Results", explorer: "Field Explorer", database: "SQL Workbench", extract: "Extract", transform: "Transform", load: "Load", templates: "Templates", users: "Users", account: "My account"};
 function crumb(path) {
   const parts = path.split("/").filter(Boolean), base = parts[0] || "", items = [h("a", {href: "#/"}, "Pipeline")];
+  if (base === "database") return h("div", {class: "crumb"});     // the SQL workbench is a standalone tool, not a pipeline step
   if (base) items.push(h("span", {class: "sep"}, "›"), h("a", {href: base === "mapping" ? "#/mappings" : "#/" + base}, CRUMBS[base] || base));
   if (parts[1]) items.push(h("span", {class: "sep"}, "›"), h("span", {}, parts[1] === "new" ? "New" : decodeURIComponent(parts[1])));
   return h("div", {class: "crumb"}, items);
@@ -2271,20 +2292,28 @@ const SNIPPETS = [
 ];
 
 /* ---------- SQL workbench ---------- */
+const ICONS = {
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l.9 12.5h9.2L17.5 7M10 11v5.5M14 11v5.5"/>',
+  cols: '<path d="M4 6.5h16M4 12h16M4 17.5h10"/>',
+  table: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M9.5 10v9.5"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
+};
+const ico = (name, size = 16) => { const el = h("span", {class: "ico"}); el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`; return el; };
 function viewDatabase(_, main) {
   const dbs = S.state.connections.filter(c => c.type === "sql");
-  main.append(pipelineBar("transform"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "SQL Workbench"),
-    h("div", {class: "sub", style: "margin:0"}, "Browse your tables and run any SQL or stored procedure. For the guided way to build a Load table, use the Transform step."))));
+  const head = h("div", {class: "pagehead wbhead"}, h("div", {class: "grow"}, h("h2", {}, "SQL Workbench"),
+    h("div", {class: "sub", style: "margin:0"}, "Browse your tables and run any SQL. To build a Load table step by step, use Transform.")));
+  main.append(head);
   if (!dbs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "🗄️"), h("b", {}, "Connect a database first"),
     h("p", {}, "Add a connection of type “SQL database” (PostgreSQL, MySQL, SQL Server, Oracle, SQLite…)."), h("button", {class: "primary", onclick: () => editConnection(null)}, "+ Add connection")));
   const pre = sessionStorage.getItem("sigcom-db-conn"); sessionStorage.removeItem("sigcom-db-conn");
   const st = {conn: dbs.some(c => c.name === pre) ? pre : dbs[0].name, tables: [], filter: "", busy: false};
   const picker = connPicker(dbs, st.conn), sel = picker.sel; sel.value = st.conn;
-  const hint = h("span", {class: "hint", style: "margin:0"});
+  const hint = h("span", {class: "hint", style: "margin:0;white-space:nowrap"});
   const ed = makeSqlEditor({placeholder: "SELECT * FROM my_table LIMIT 100;", onRun: () => runIt(), onChange: () => updateHint()});
   const key = () => "sigcom-sql-" + st.conn;
   ed.load(key());
-  function updateHint() { const n = ed.selected(); hint.textContent = n > 0 ? `Run will execute the ${n} selected character${n === 1 ? "" : "s"} only` : "Run executes everything in the editor · Ctrl+Enter"; }
+  function updateHint() { const n = ed.selected(); hint.textContent = n > 0 ? `Runs the ${n} selected character${n === 1 ? "" : "s"}` : "Ctrl + Enter to run"; }
   const runBtn = h("button", {class: "primary", onclick: () => runIt()}, "▶  Run");
   const snip = h("select", {class: "ed-snip", onchange: () => { const s = SNIPPETS.find(x => x[0] === snip.value); snip.value = ""; if (s) ed.setSql(s[2]); }},
     h("option", {value: ""}, "Snippets…"), SNIPPETS.map(s => h("option", {value: s[0], title: s[1]}, s[0])));
@@ -2293,7 +2322,7 @@ function viewDatabase(_, main) {
   const hist = h("select", {class: "ed-snip", title: "Queries you ran before", onchange: () => { const i = Number(hist.value); hist.value = ""; const q = getHist()[i]; if (q) ed.setSql(q); }});
   function drawHist() { hist.replaceChildren(h("option", {value: ""}, "History…"), ...getHist().map((q, i) => h("option", {value: i}, q.replace(/\s+/g, " ").slice(0, 70)))); }
   function pushHistory(sql) { const list = [sql, ...getHist().filter(x => x !== sql)].slice(0, 20); localStorage.setItem(histKey(), JSON.stringify(list)); drawHist(); }
-  const toolbar = h("div", {class: "ed-tools"}, runBtn, snip, hist, h("button", {onclick: () => { ed.setSql(""); out.replaceChildren(); }}, "Clear"), h("span", {class: "grow"}), hint);
+  const toolbar = h("div", {class: "ed-tools"}, runBtn, snip, hist, h("span", {class: "grow"}), h("button", {onclick: () => { ed.setSql(""); out.replaceChildren(); }}, "Clear"));
 
   const tlist = h("div", {class: "tl"}), tcount = h("span", {class: "hint", style: "margin:0"}), stamp = h("span", {class: "hint", style: "margin:0;font-size:11px"});
   st.show = "all"; st.collapsed = new Set(); st.kinds = {};
@@ -2327,20 +2356,21 @@ function viewDatabase(_, main) {
   }
   function tableRow(t, kind) {
     const cols = h("div", {class: "tl-cols", style: "display:none"}); let loaded = false;
-    const caret = h("span", {class: "tl-caret"}, "▸");
-    const head = h("div", {class: "tl-item"}, caret, h("span", {class: "tl-name", title: "Click to preview the first 100 rows", onclick: () => { ed.setSql(`SELECT *\nFROM ${t}\nLIMIT 100;`); runIt(); }}, t),
-      h("button", {class: "sm tl-btn", title: "Show columns", onclick: async () => {
-        const open = cols.style.display === "none"; cols.style.display = open ? "" : "none"; caret.textContent = open ? "▾" : "▸";
+    const head = h("div", {class: "tl-item"}, h("span", {class: "tl-ic " + kind}, ico("table", 15)),
+      h("span", {class: "tl-name", title: "Click to preview the first 100 rows", onclick: () => {
+        tlist.querySelectorAll(".tl-item.on").forEach(x => x.classList.remove("on")); head.classList.add("on"); ed.setSql(`SELECT *\nFROM ${t}\nLIMIT 100;`); runIt(); }}, t),
+      h("button", {class: "ib", title: "Show columns", "aria-label": "Show columns", onclick: async () => {
+        const open = cols.style.display === "none"; cols.style.display = open ? "" : "none"; head.classList.toggle("open", open);
         if (open && !loaded) { loaded = true; cols.replaceChildren(h("div", {class: "hint"}, "Loading…"));
           try { const f = (await api("GET", `/api/connections/${encodeURIComponent(st.conn)}/fields?object=${encodeURIComponent(t)}`)).fields || [];
             cols.replaceChildren(...f.map(x => h("div", {class: "tl-col", title: "Click to insert", onclick: () => { ed.ta.focus(); document.execCommand("insertText", false, x.name); }}, h("span", {}, x.name), h("span", {class: "tp"}, String(x.type || "").toLowerCase().slice(0, 14)))));
-          } catch (e) { cols.replaceChildren(h("div", {class: "hint"}, e.message)); } } }}, "cols"),
-      h("button", {class: "sm tl-btn tl-del", title: `Delete table ${t}`, onclick: () => modal("Delete table?", h("div", {},
+          } catch (e) { cols.replaceChildren(h("div", {class: "hint"}, e.message)); } } }}, ico("cols")),
+      h("button", {class: "ib ibd", title: `Delete table ${t}`, "aria-label": "Delete table", onclick: () => modal("Delete table?", h("div", {},
         h("p", {style: "margin:0 0 8px"}, "This permanently deletes ", h("span", {class: "tablename"}, t), ` from ${st.conn}, with all of its rows.`),
         h("p", {class: "hint", style: "margin:0"}, kind === "ext" ? "You can create it again by running the Extract again." : "It cannot be undone.")),
         [{label: "Cancel"}, {label: "Delete table", danger: true, onclick: async () => {
           try { await api("DELETE", `/api/connections/${encodeURIComponent(st.conn)}/tables/${encodeURIComponent(t)}`); toast(`Deleted ${t}`); } catch (e) { toast(e.message); return true; }
-          loadTables(true); }}])}, "🗑"));
+          loadTables(true); }}])}, ico("trash")));
     return h("div", {}, head, cols);
   }
   // keep the list current: Extract / Transform / SQL run elsewhere create tables while this page is open
@@ -2360,13 +2390,13 @@ function viewDatabase(_, main) {
   }
   sel.addEventListener("change", () => { st.conn = sel.value; st.filter = ""; ed.load(key()); out.replaceChildren(); drawHist(); loadTables(); });
   const side = h("aside", {class: "dbside"}, h("div", {class: "sc"}, h("div", {class: "sc-h", style: "padding:12px 16px"}, h("b", {}, "Tables"), h("span", {class: "grow"}), tcount,
-      h("button", {class: "sm", title: "Reload the table list", onclick: () => loadTables()}, "↻")),
+      h("button", {class: "ib show", title: "Reload the table list", "aria-label": "Reload tables", onclick: () => loadTables()}, ico("refresh"))),
     h("div", {style: "padding:10px 12px 0"}, h("input", {class: "search", style: "margin:0;max-width:none", placeholder: "Filter tables…", oninput: (e) => { st.filter = e.target.value; drawTables(); }}), chipsBox),
     tlist, h("div", {style: "padding:0 16px 10px;text-align:right"}, stamp)));
-  main.append(h("div", {style: "width:min(420px,100%);margin:0 0 14px"}, picker),
-    h("div", {class: "dbwrap"}, side, h("div", {class: "stack"}, h("div", {class: "ed-card"}, toolbar, ed.el), out,
-      h("div", {class: "tips"}, h("b", {}, "Two tables per object: "), h("span", {class: "tl-tag ext"}, "extract"), " ", h("code", {}, "stg_<system>_<object>"), " holds the raw data · ",
-        h("span", {class: "tl-tag load"}, "load"), " ", h("code", {}, "inj_<target object>"), " holds the transformed, target-ready values. Statements separated by ", h("code", {}, ";"), " run as one transaction - if one fails, none are saved."))));
+  picker.style.width = "min(340px,100%)"; head.append(picker);
+  main.append(h("div", {class: "dbwrap"}, side, h("div", {class: "stack"}, h("div", {class: "ed-card"}, toolbar, ed.el, h("div", {class: "ed-foot"}, hint)), out,
+      h("div", {class: "tips"}, h("span", {class: "tl-tag ext"}, "extract"), " ", h("code", {}, "stg_…"), " raw data from Extract  ·  ", h("span", {class: "tl-tag load"}, "load"), " ", h("code", {}, "inj_…"),
+        " target-ready data from Transform  ·  statements separated by ", h("code", {}, ";"), " run as one transaction."))));
   updateHint(); drawHist(); loadTables();
 }
 
