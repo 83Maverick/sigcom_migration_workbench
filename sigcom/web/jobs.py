@@ -208,7 +208,9 @@ class JobManager:
             job.result = {"extract": extract_to_table(
                 reader, hub.get(str(x.get("target_connection") or "")), str(x.get("table") or ""),
                 columns=cols, mode=str(x.get("mode") or "replace"),
-                limit=int(x["limit"]) if x.get("limit") else None)}
+                limit=int(x["limit"]) if x.get("limit") else None,
+                since_column=str(x.get("since_column") or "").strip() or None,
+                since=str(x.get("since") or "").strip() or None)}
         finally:
             hub.close()
         return 0

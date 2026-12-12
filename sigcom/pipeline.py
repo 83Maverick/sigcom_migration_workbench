@@ -123,10 +123,12 @@ class MigrationPipeline:
                 record_xref: bool) -> BatchLoader:
         target = self._targets[obj.name]
         limit = int(getattr(target, "max_batch_size", 500))
+        # a bulk target takes thousands of rows per job, so its own size is the default, not run.batch_size
+        default_size = limit if getattr(target, "bulk_mode", False) else self.run.batch_size
         return BatchLoader(
             target, self.xref, object_name=obj.name, target_object=obj.target_object,
             operation=operation, id_param=id_param, run_id=self.run_id,
-            batch_size=min(int(obj.batch_size or self.run.batch_size), limit),
+            batch_size=min(int(obj.batch_size or default_size), limit),
             max_batch_bytes=self.run.max_batch_bytes,
             max_consecutive_failed_batches=self.run.max_consecutive_failed_batches,
             results_path=self.out_dir / f"{obj.name}{suffix}_results.json",

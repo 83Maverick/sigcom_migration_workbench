@@ -22,7 +22,7 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration
 |---|:-:|:-:|---|
 | **CSV files** | yes | yes | Folder of CSVs (exports, spreadsheets). Target mode writes CSV files and supports upsert/update in place. |
 | **SQL database** | yes | yes | Anything SQLAlchemy supports: PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, SQLite. Source = table, view or any `SELECT`. Target = insert / upsert / update into an existing table (or auto-create). |
-| **Salesforce** | yes | yes | REST API. Source reads an sObject or any SOQL query (relationship columns such as `RecordType.Name` work). Target uses sObject Collections (200/call) for create, update and external-ID upsert. Auth: access token, or OAuth client credentials / password flow. |
+| **Salesforce** | yes | yes | REST API. Source reads an sObject or any SOQL query (relationship columns such as `RecordType.Name` work). Target uses sObject Collections (200/call) for create, update and external-ID upsert. Auth: access token, or OAuth client credentials / password flow. Tick **Load with Bulk API 2.0** on the connection for large loads: each batch (default 10,000 rows) becomes one asynchronous bulk job. |
 | **Veeva Vault** | yes | yes | Source reads an object or any VQL `SELECT` (paged). Target: bulk object create / upsert (`idParam`) / update in 500-record batches, Record Migration Mode, No-Triggers, API access token or username/password, burst-limit throttling, metadata + picklist validation. |
 | **Generic REST API** | yes | yes | Any JSON API (HubSpot, Dynamics 365, Zoho, Pipedrive ...). You describe base URL, auth, paging (next-URL / page / offset), the records path and how create/update calls look - no code. |
 | **Amazon S3** | yes | yes | Files in a bucket (also S3-compatible storage such as MinIO via *Custom endpoint*). Credentials: access key + secret, or leave empty to use the machine's AWS profile / environment / IAM role. Needs `pip install boto3`. |
@@ -273,6 +273,20 @@ and an interrupted run keeps everything it finished (`--resume` skips those rows
 A batch the target rejects outright is split in half until the bad rows are isolated, so one bad
 record does not fail its neighbours. In the web UI, a running load shows live progress and a
 **Cancel job** button (stops after the current batch; rows already sent stay loaded and recorded).
+
+**Salesforce Bulk API 2.0.** With `bulk: true` on the Salesforce connection, every batch is one asynchronous
+bulk job (create job, upload CSV, wait, read per-row results) instead of dozens of REST calls, which is how
+Salesforce expects loads of hundreds of thousands of rows. Rows per job: `bulk_batch_size` (default 10,000).
+Salesforce does not return bulk results in submission order, so each result is matched back to the row it
+echoes. A blank value leaves a field unchanged and a null is sent as `#N/A`. Combine with `workers` to run
+several jobs at once (mind Salesforce's concurrent-job limits).
+
+**Changed rows only (incremental extract).** On the Extract page, in *Append* mode, enter a modified-at column
+(for example `SystemModstamp`, `LastModifiedDate` or `updated_at`). The extract then pulls only rows whose value
+is newer than the newest one already in the table. SQL and Salesforce sources filter at the source; other
+sources filter while reading. The comparison is chronological for dates and numeric for numbers. Rows
+changed in the very same millisecond as the last one extracted may be skipped, and deletions at the source are
+not detected.
 
 ## Mapping reference
 

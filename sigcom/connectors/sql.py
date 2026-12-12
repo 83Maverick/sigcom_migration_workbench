@@ -65,13 +65,27 @@ class SqlReader(SourceReader):
     def __init__(self, engine, statement: str, label: str, normalize_ids: bool):
         self.engine, self.statement, self.label = engine, statement, label
         self.normalize_ids = normalize_ids
+        self.params: dict = {}
         with engine.connect() as conn:
             probe = conn.execute(_text(f"SELECT * FROM ({statement}) AS _sigcom_probe WHERE 1 = 0"))
             self.headers = [str(c) for c in probe.keys()]
 
+    def filter_since(self, column: str, since: str) -> bool:
+        real = next((h for h in self.headers if h.lower() == column.lower()), None)
+        if real is None:
+            return False
+        quote = self.engine.dialect.identifier_preparer.quote
+        self._since_column, self.params = quote(real), {"since": since}
+        return True
+
     def rows(self) -> Iterator[tuple[int, dict, Optional[str]]]:
         with self.engine.connect().execution_options(stream_results=True) as conn:
-            result = conn.execute(_text(self.statement))
+            if self.params:   # the user's SQL is escaped by _text(); only our own :since is a real bind parameter
+                stmt = _sa().text(f"SELECT * FROM ({self.statement.replace(':', chr(92) + ':')}) AS _sigcom_since "
+                                  f"WHERE {self._since_column} > :since")
+                result = conn.execute(stmt, self.params)
+            else:
+                result = conn.execute(_text(self.statement))
             keys = [str(k).lower() for k in result.keys()]
             for row_no, values in enumerate(result, start=1):
                 yield row_no, {k: _to_text(v) for k, v in zip(keys, values)}, None

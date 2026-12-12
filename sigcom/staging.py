@@ -23,6 +23,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from .connectors.sql import SqlConnector, _sa, _to_text
 from .errors import ConnectorError
+from .incremental import is_newer
 from .reports import SUCCESS_STATUSES, _flat_errors, iter_results
 
 log = logging.getLogger(__name__)
@@ -343,7 +344,8 @@ def column_names(headers: list[str]) -> list[str]:
 
 
 def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] = None, mode: str = "replace",
-                     limit: Optional[int] = None, batch_size: int = 1000) -> dict:
+                     limit: Optional[int] = None, batch_size: int = 1000,
+                     since_column: Optional[str] = None, since: Optional[str] = None) -> dict:
     """Copy every row of a source reader into a (new) table of a SQL connection.
 
     mode "replace": drop and re-create the table - only if this tool created it earlier.
@@ -365,6 +367,23 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
     sa = _sa()
     insp = sa.inspect(sql.engine)
     exists = insp.has_table(table, schema=sql.schema)
+    skip_older = None          # client-side watermark filter, used when the source cannot filter itself
+    if since_column:
+        if mode != "append":
+            raise ConnectorError("Extracting only changed rows needs the Append mode (it adds to the existing table)")
+        col = next(((h, n) for h, n in zip(headers, names) if h.lower() == since_column.strip().lower()), None)
+        if col is None:
+            raise ConnectorError(f"Changed-since column '{since_column}' is not among the extracted columns")
+        if not since and exists:       # default: continue from the newest value already in the table
+            since = _newest(sql, table, col[1])
+        if since:
+            if reader.filter_since(col[0], since):
+                log.info("Only rows where %s is after %s (filtered by the source)", col[0], since)
+            else:
+                skip_older = (col[0].lower(), since)
+                log.info("Only rows where %s is after %s (filtered while reading)", col[0], since)
+        else:
+            log.info("No earlier extract to continue from - extracting every row")
     if exists and mode == "replace":
         have = {c["name"] for c in insp.get_columns(table, schema=sql.schema)}
         if EXTRACT_MARK not in have:
@@ -385,6 +404,8 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
         sa.Table(table, meta, *[sa.Column(c, sa.Text) for c in cols], schema=sql.schema)
         meta.create_all(sql.engine)
     for row_no, row, parse_error in reader.rows():
+        if skip_older and not parse_error and not is_newer(row.get(skip_older[0]), skip_older[1]):
+            continue
         if parse_error:      # keep the bad row visible instead of silently dropping it
             batch.append({ROW_ID: row_no, EXTRACT_STATUS: "failed", EXTRACT_ERROR: parse_error, EXTRACT_MARK: stamp})
             failed += 1
@@ -402,7 +423,25 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
     seconds = round(time.time() - started, 1)
     log.info("Done: %d row(s) written to %s.%s in %.1fs%s", total, conn.name, table, seconds,
              f" ({failed} row(s) could not be read and are marked failed)" if failed else "")
-    return {"table": table, "rows": total, "failed": failed, "columns": names, "seconds": seconds, "mode": mode}
+    return {"table": table, "rows": total, "failed": failed, "columns": names, "seconds": seconds, "mode": mode,
+            "since": since or None}
+
+
+def _newest(sql: SqlConnector, table: str, column: str) -> Optional[str]:
+    """Largest value already stored in ``column`` of an extract table (None when empty or missing)."""
+    from .incremental import sort_key
+    quote = sql.engine.dialect.identifier_preparer.quote
+    qualified = f"{quote(sql.schema) + '.' if sql.schema else ''}{quote(table)}"
+    insp = _sa().inspect(sql.engine)
+    if column.lower() not in {c["name"].lower() for c in insp.get_columns(table, schema=sql.schema)}:
+        return None
+    best = None
+    with sql.engine.connect().execution_options(stream_results=True) as db:
+        for (v,) in db.exec_driver_sql(f"SELECT DISTINCT {quote(column)} FROM {qualified} "
+                                       f"WHERE {quote(column)} IS NOT NULL AND {quote(EXTRACT_STATUS)} = 'success'"):
+            if v not in (None, "") and (best is None or sort_key(v) > sort_key(best)):
+                best = v
+    return best
 
 
 # --------------------------------------------------------------------------- transform (visual rules -> load table)

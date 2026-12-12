@@ -1869,6 +1869,8 @@ async function viewExtract(_, main) {
   const table = h("input", {placeholder: "Table name", oninput: () => { tableEdited = true; drawAll(); }}), tableErr = h("div", {class: "fielderr"});
   const mode = seg([["replace", "Replace", "Drop and re-create the table each time (only tables a previous extract created)"], ["append", "Append", "Add rows to the existing table"]], "replace", () => drawSummary());
   const limit = h("input", {type: "number", min: "1", placeholder: "All rows", oninput: () => drawSummary()});
+  const sinceCol = h("input", {placeholder: "e.g. SystemModstamp (optional)", oninput: () => drawSummary()});
+  const sinceHint = h("div", {class: "hint"}, "Append mode only: pull just the rows changed after the newest value already in the table.");
   const flow = h("div", {class: "flow"}), fieldBox = h("div"), summary = h("div", {class: "sumbox-b"}), result = h("div");
   const log = h("div", {class: "log"}), status = h("span", {class: "badge"}, "idle"), term = termBox("Extract log", status, log);
   const suggest = () => { if (!tableEdited && obj.value.trim()) { const c = conn(srcSel.value); table.value = `stg_${SYS_SHORT[c ? c.type : ""] || slugId(c ? c.type : "src", 8)}_${slugId(obj.value, 40) || "extract"}`.slice(0, 63); } };
@@ -1913,6 +1915,7 @@ async function viewExtract(_, main) {
     const t = table.value.trim(); tableErr.textContent = t && !TABLE_OK.test(t) ? "Start with a letter or _, then letters, digits and _ only (max 63)." : "";
     summary.replaceChildren(kv("Source", srcSel.value), kv("Object", obj.value.trim()), kv("Columns", st.fields.length ? `${st.picked.size} of ${st.fields.length}` : "all"), kv("Row limit", limit.value || "all rows"),
       kv("Database", dbSel.value), kv("Table", t), kv("If table exists", mode.value === "replace" ? "Replace" : "Append"),
+      ...(sinceCol.value.trim() && mode.value === "append" ? [kv("Only rows changed since", `last ${sinceCol.value.trim()}`)] : []),
       h("button", {class: "primary btn-lg", disabled: !valid() || st.busy, onclick: () => start()}, st.busy ? "Extracting…" : "Extract & create table"),
       );
     if (cards.length) { cards[0].mark(!!obj.value.trim() && !(st.fields.length && !st.picked.size)); cards[1].mark(TABLE_OK.test(t)); }
@@ -1920,7 +1923,7 @@ async function viewExtract(_, main) {
   function drawAll() { drawFlow(); drawFields(); drawSummary(); tm.refresh(); }
   async function start() {
     const x = {source_connection: srcSel.value, source_object: obj.value.trim(), target_connection: dbSel.value, table: table.value.trim(), mode: mode.value,
-      limit: limit.value ? Number(limit.value) : undefined, columns: st.fields.length && st.picked.size < st.fields.length ? [...st.picked] : undefined};
+      limit: limit.value ? Number(limit.value) : undefined, since_column: mode.value === "append" && sinceCol.value.trim() ? sinceCol.value.trim() : undefined, columns: st.fields.length && st.picked.size < st.fields.length ? [...st.picked] : undefined};
     pipeSet({src: {conn: x.source_connection, obj: x.source_object}, db: x.target_connection, stg: x.table});
     result.replaceChildren(); log.replaceChildren(); term.style.display = ""; st.busy = true; drawSummary(); term.scrollIntoView({behavior: "smooth", block: "nearest"});
     try { poll((await api("POST", "/api/jobs", {action: "extract", extract: x})).id, x); } catch (e) { toast(e.message); st.busy = false; drawSummary(); }
@@ -1957,7 +1960,8 @@ async function viewExtract(_, main) {
       h("div", {class: "formgrid"}, lab("Source system", srcPick), h("div", {}, h("label", {}, "Object"), obj, dl, objHint)), fieldBox),
     stepCard(2, "Where should it land?", "A new table in your staging database",
       h("div", {class: "formgrid"}, lab("Staging database", dbPick), h("div", {}, h("label", {}, "Table name"), table, tableErr, tm),
-        lab("If the table exists", mode), lab("Row limit", limit)))];
+        lab("If the table exists", mode), lab("Row limit", limit),
+        h("div", {}, h("label", {}, "Only rows changed since the last extract"), sinceCol, sinceHint)))];
   main.append(flow, h("div", {class: "cols2"}, h("div", {class: "stack"}, cards[0], cards[1], term, result), h("aside", {}, h("div", {class: "sumbox"}, h("div", {class: "sumbox-h"}, "Extract summary"), summary))));
   drawAll(); await loadObjects();
   if (pre) obj.focus();

@@ -12,10 +12,13 @@ Source object: an sObject name (``Account``) or a full ``SELECT ... FROM ...`` S
 """
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import random
 import re
 import threading
+from collections import defaultdict, deque
 import time
 from typing import Any, Iterator, Optional
 
@@ -25,7 +28,7 @@ from ..errors import ConnectorError
 from ..ids import to_18_char_id
 from ..transforms import register as register_transform
 from . import register_connector
-from .base import SourceConnector, SourceReader, TargetConnector, param
+from .base import SourceConnector, SourceReader, TargetConnector, as_bool, param
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +64,14 @@ class _SoqlReader(SourceReader):
     def __init__(self, client: "SalesforceConnector", soql: str, label: str, headers: list[str]):
         self.client, self.soql, self.label, self.headers = client, soql, label, headers
 
+    def filter_since(self, column: str, since: str) -> bool:
+        from ..incremental import soql_literal
+        if re.search(r"\b(order\s+by|group\s+by|limit|offset)\b", self.soql, re.I) or not re.match(r"^[A-Za-z0-9_.]+$", column):
+            return False                  # cannot safely add a clause: the caller filters instead
+        clause = f"{column} > {soql_literal(since)}"
+        self.soql += f" AND {clause}" if re.search(r"\bwhere\b", self.soql, re.I) else f" WHERE {clause}"
+        return True
+
     def rows(self) -> Iterator[tuple[int, dict, Optional[str]]]:
         for row_no, rec in enumerate(self.client.query_all(self.soql), start=1):
             flat = _flatten(rec)
@@ -94,6 +105,11 @@ class SalesforceConnector(SourceConnector, TargetConnector):
         param("api_version", "API version", default="v60.0"),
         param("timeout_seconds", "Timeout (s)", "number", default=120),
         param("max_retries", "Max retries", "number", default=5),
+        param("bulk", "Load with Bulk API 2.0", "bool", default=False,
+              help="Sends each batch as one asynchronous bulk job - far fewer API calls for large loads"),
+        param("bulk_batch_size", "Bulk rows per job", "number", default=10000,
+              help="Rows per bulk job (Salesforce allows up to 150 MB per job)"),
+        param("bulk_timeout_seconds", "Bulk job timeout (s)", "number", default=3600),
     ]
 
     def __init__(self, name: str, config: dict):
@@ -102,6 +118,9 @@ class SalesforceConnector(SourceConnector, TargetConnector):
         self._token: Optional[str] = None
         self._auth_lock = threading.RLock()   # parallel batches share one session; re-login once, not per thread
         self._instance: Optional[str] = None
+        self.bulk_mode = as_bool(self.get("bulk", False))
+        if self.bulk_mode:       # one job carries thousands of rows, not the 200 of a REST collection call
+            self.max_batch_size = int(self.get("bulk_batch_size", 10000) or 10000)
 
     def check_config(self) -> None:
         if not (self.get("access_token") or (self.get("client_id") and self.get("client_secret"))
@@ -170,12 +189,14 @@ class SalesforceConnector(SourceConnector, TargetConnector):
                     self.authenticate()
         url = path if path.startswith("http") else f"{self._instance}/services/data/{self.get('api_version')}{path}"
         retries, reauthed = int(self.get("max_retries", 5)), False
+        text = kwargs.pop("text", False)       # bulk results come back as CSV, not JSON
+        extra_headers = kwargs.pop("headers", None) or {}
         last: Any = None
         for attempt in range(1, retries + 1):
             token = self._token
             try:
                 resp = self.http.request(method, url, headers={"Authorization": f"Bearer {token}",
-                                         "Accept": "application/json"},
+                                         "Accept": "application/json", **extra_headers},
                                          timeout=int(self.get("timeout_seconds", 120)), **kwargs)
             except requests.RequestException as exc:
                 if not idempotent and not isinstance(exc, requests.ConnectTimeout):
@@ -195,6 +216,8 @@ class SalesforceConnector(SourceConnector, TargetConnector):
                 last = f"HTTP {resp.status_code}"
                 self._sleep(attempt)
                 continue
+            if text and resp.status_code < 400:
+                return resp.text
             try:
                 body = resp.json() if resp.content else {}
             except ValueError:
@@ -289,8 +312,87 @@ class SalesforceConnector(SourceConnector, TargetConnector):
             })
         return {"fields": fields}
 
+    # ------------------------------------------------------------------ Bulk API 2.0
+    def _bulk_write(self, object_name: str, records: list[dict], operation: str,
+                    id_param: Optional[str]) -> list[dict]:
+        """One Bulk API 2.0 ingest job per batch: create the job, upload CSV, wait, read the per-row results.
+
+        Bulk results are not guaranteed to come back in submission order, so each result row is matched to
+        the record it echoes (all submitted columns); identical rows are paired first-come first-served."""
+        rows = [{("Id" if k == "id" else k): v for k, v in rec.items()} for rec in records]
+        headers: list[str] = []
+        for row in rows:
+            headers += [k for k in row if k not in headers]
+
+        def cell(row: dict, key: str) -> str:
+            if key not in row:
+                return ""                 # blank cell = leave the field as it is
+            v = row[key]
+            if v is None:
+                return "#N/A"             # Bulk API's marker for "set to null"
+            return "true" if v is True else "false" if v is False else str(v)
+
+        table = [[cell(r, h) for h in headers] for r in rows]
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(headers)
+        writer.writerows(table)
+
+        spec = {"object": object_name, "operation": "insert" if operation == "create" else operation,
+                "contentType": "CSV", "lineEnding": "LF"}
+        if operation == "upsert":
+            spec["externalIdFieldName"] = id_param
+        job = self._request("POST", "/jobs/ingest", json=spec, idempotent=False)
+        job_id = job["id"]
+        self._request("PUT", f"/jobs/ingest/{job_id}/batches", data=buf.getvalue().encode("utf-8"),
+                      headers={"Content-Type": "text/csv"}, text=True)
+        self._request("PATCH", f"/jobs/ingest/{job_id}", json={"state": "UploadComplete"})
+
+        deadline = time.time() + int(self.get("bulk_timeout_seconds", 3600) or 3600)
+        wait = 2.0
+        while True:
+            info = self._request("GET", f"/jobs/ingest/{job_id}")
+            state = info.get("state")
+            if state in ("JobComplete", "Failed", "Aborted"):
+                break
+            if time.time() > deadline:
+                raise ConnectorError(f"Bulk job {job_id} did not finish in time (state {state})")
+            time.sleep(wait)
+            wait = min(wait * 1.5, 15.0)
+        if state != "JobComplete":
+            raise ConnectorError(f"Bulk job {job_id} {state}: {info.get('errorMessage') or 'no details'}")
+
+        pending: dict[tuple, deque] = defaultdict(deque)
+        for i, vals in enumerate(table):
+            pending[tuple(vals)].append(i)
+        results: list[Optional[dict]] = [None] * len(rows)
+
+        def claim(res: dict) -> Optional[int]:
+            queue = pending.get(tuple(res.get(h, "") for h in headers))
+            return queue.popleft() if queue else None
+
+        ok_csv = self._request("GET", f"/jobs/ingest/{job_id}/successfulResults", text=True)
+        for res in csv.DictReader(io.StringIO(ok_csv)):
+            i = claim(res)
+            if i is not None:
+                results[i] = {"responseStatus": "SUCCESS", "data": {"id": res.get("sf__Id") or None}}
+        bad_csv = self._request("GET", f"/jobs/ingest/{job_id}/failedResults", text=True)
+        for res in csv.DictReader(io.StringIO(bad_csv)):
+            i = claim(res)
+            if i is not None:
+                code, _, message = (res.get("sf__Error") or "").partition(":")
+                results[i] = {"responseStatus": "FAILURE",
+                              "errors": [{"type": code.strip() or "ERROR", "message": message.strip() or code}]}
+        for i, r in enumerate(results):
+            if r is None:
+                results[i] = {"responseStatus": "FAILURE", "errors": [{
+                    "type": "NO_RESULT", "message": f"Bulk job {job_id} returned no result for this row"}]}
+        return results
+
     def write_records(self, object_name: str, records: list[dict], operation: str,
                       id_param: Optional[str] = None) -> list[dict]:
+        if self.bulk_mode:
+            return self._bulk_write(object_name, records, operation, id_param)
         body_records = []
         for rec in records:
             item = {"attributes": {"type": object_name}}

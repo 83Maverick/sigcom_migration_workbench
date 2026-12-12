@@ -49,6 +49,11 @@ class SourceReader:
         """Yield (row_number, row_with_lowercase_keys_and_string_values, parse_error)."""
         raise NotImplementedError
 
+    def filter_since(self, column: str, since: str) -> bool:
+        """Ask the source itself to return only rows where ``column`` is after ``since``.
+        Return True when it can; False makes the caller filter the rows as they are read."""
+        return False
+
     def original_row(self, row: dict) -> dict:
         """Map a lower-cased row back to the source's original column names."""
         return {h: row.get(h.lower()) for h in self.headers}
