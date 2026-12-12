@@ -1,0 +1,22 @@
+# Mapping 'inj_account_to_account' - edit in the Sigcom web UI or by hand.
+# SMW_DB:inj_account -> Maverick_Salesforce:Account
+name: inj_account_to_account
+source_connection: SMW_DB
+source_object: inj_account
+source_key: _source_id
+target_connection: Maverick_Salesforce
+target_object: Account
+operation: create
+load_order: 100
+enabled: true
+filters: []
+fields:
+- source: Name
+  target: Name
+  transforms: [trim]
+  required: true
+  validate: {max_length: 255}
+- source: CreatedDate
+  target: CreatedDate
+  transforms: [datetime]
+- {source: CreatedById, target: CreatedById}

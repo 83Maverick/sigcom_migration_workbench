@@ -627,6 +627,20 @@ def report_rows(conn, kind: str) -> tuple[list[str], list[dict]]:
         out.append({"run_at": f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}" if m else "", "run_id": run_id,
                     "type": "dry run" if run_id.endswith("_dryrun") else "live", "object": base, **v,
                     "status": "failed" if v["failed"] else "ok"})
+    # the load tables themselves: every live load writes _load_status / _target_id / ... onto the table it read
+    for t in tables:
+        have = {c["name"] for c in insp.get_columns(t, schema=sql.schema)}
+        if not {LOAD_RUN, LOAD_STATUS} <= have:
+            continue
+        run_col, st_col, at_col = quote(LOAD_RUN), quote(LOAD_STATUS), quote(LOADED_AT) if LOADED_AT in have else "NULL"
+        for run_id, n, ok, bad, at in fetch(
+                f"SELECT {run_col}, COUNT(*), SUM(CASE WHEN {st_col} = 'success' THEN 1 ELSE 0 END), "
+                f"SUM(CASE WHEN {st_col} = 'failed' THEN 1 ELSE 0 END), MAX({at_col}) FROM {q(t)} "
+                f"WHERE {run_col} IS NOT NULL GROUP BY {run_col}"):
+            m = re.match(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", str(run_id))
+            when = f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}" if m else str(at or "")[:19].replace("T", " ")
+            out.append({"run_at": when, "run_id": str(run_id), "type": "live", "object": t, "sent": int(n or 0),
+                        "loaded": int(ok or 0), "failed": int(bad or 0), "status": "failed" if bad else "ok"})
     return ["run_at", "run_id", "type", "object", "sent", "loaded", "failed", "status"], out
 
 

@@ -79,8 +79,7 @@ The pipeline works with two tables: the **Extract table** (`stg_*`, raw source v
 2. **Transform** (UI: *Transform*) - build the Load table from the Extract table with **Visual rules** (source column, fixed value or ƒx conversions per target field), with **SQL** (`CREATE TABLE ... AS SELECT`) or with a **stored procedure** (created and called from the page). *Generate from rules* writes the equivalent SQL or procedure, and the page shows whether the script is still in sync with the field rules. Rows failing a rule are written to `<load table>_rejects` with the reason.
    Use **Save…** / **Open saved…** at the top of the Transform page to keep a whole setup (tables, target, field mapping with its ƒx conversions, SQL and procedure) under a name and reopen it later; saved setups are files in `config/transformations/` and are shared by everyone who signs in.
 3. **Load** (UI: *Load*) - send the Load table to the target object; its columns already match the target fields.
-4. **Results** - on the Load page (or Batch Run) choose *Also write results to database* (or set `run.results_connection` in `sigcom.yaml`, optional `run.results_prefix`). Each run appends to
-   `<mapping>_load_ready` (what was sent), `<mapping>_load_success` (source id -> target id) and `<mapping>_load_errors` (stage, row, error type/field/message), tagged with `_run_id`.
+4. **Results** - every live load writes each row's outcome back onto the same Load table (see below), so one table per object holds the data and what happened to it, for create, upsert and update alike. The files of every run (transformed CSV, rejects, target success and error reports) are under *Results*; tables, outcomes and the activity log are under *Reports*. (Optional, for scripts: set `run.results_connection` in `sigcom.yaml` to also keep separate `<mapping>_load_ready/_success/_errors` tables.)
 
 **Per-row status columns.** Every Extract table also gets `_row_id` (row number in the source), `_extract_status`
 (`success` / `failed`), `_extract_error` and `_extracted_at`; a source row that cannot be read is kept and marked
@@ -88,10 +87,10 @@ The pipeline works with two tables: the **Extract table** (`stg_*`, raw source v
 it was read from (matched on the source key): `_load_status` (`success` / `failed`), `_target_id`, `_load_error`,
 `_load_run_id` and `_loaded_at`. Dry runs write nothing back.
 
-**Results reports** (UI: *Results -> Report*). Pick *Extract*, *Load* or *Activity*, then filter by database, date
+**Reports** (UI: *Reports*, separate from *Results*). Pick *Extract*, *Load* or *Activity*, then filter by database, date
 range, status, run type and search, and download the current view as **Excel (.xlsx)** or **CSV**. *Extract* opens on
 the actual rows of the most recent extract table (type another table name in the search box, or clear it for a summary
-of all extract tables); *Load* has one row per run and object, read from the `_load_ready/_success/_errors` tables;
+of all extract tables); *Load* has one row per run and Load table, read from the `_load_status` / `_load_run_id` columns;
 *Activity* is the audit trail of who signed in and who ran what.
 
 Extract, Transform and Load each show whether their table exists and offer **Delete table** (and **Create empty table** on Transform) so a table can be reset and recreated at any time.
