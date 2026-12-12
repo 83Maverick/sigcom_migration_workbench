@@ -1852,7 +1852,7 @@ function logLine(line) { return h("div", {class: /ERROR|ABORTED|UNEXPECTED/.test
 async function viewLoad(_, main) {
   const dbs = S.state.connections.filter(c => c.type === "sql"), tgts = targets();
   main.append(pipelineBar("load"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Load"),
-    h("div", {class: "sub", style: "margin:0"}, "Send the Load table built in Transform (inj_…) to the target object. Its columns already carry the final values, so fields match one-to-one; rehearse with a dry run, then load. Successes and errors are written back to the database."))));
+    h("div", {class: "sub", style: "margin:0"}, "Send the Load table built in Transform (inj_…) to the target object. Its columns already carry the final values, so fields match one-to-one; validate against the target, then load. Successes and errors are written back to the database."))));
   if (!dbs.length || !tgts.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📤"),
     h("b", {}, !dbs.length ? "Connect a staging database first" : "Connect a target system first"),
     h("p", {}, !dbs.length ? "Add a connection of type “SQL database” that holds the load-ready table." : "Add Salesforce, Veeva Vault or another target."),
@@ -1954,8 +1954,7 @@ async function viewLoad(_, main) {
       h("label", {class: "switch"}, sw, h("span", {}, "Write results back to ", h("b", {}, dbSel.value))),
       res ? h("div", {class: "hint"}, `Tables: ${b}_load_ready, _load_success, _load_errors`) : null,
       h("button", {class: "btn-lg", style: "margin-top:12px", disabled: !ready || st.busy, onclick: () => go({action: "validate", remote: true})}, "Validate against target"),
-      h("button", {class: "primary btn-lg", style: "margin-top:8px", disabled: !ready || st.busy, onclick: () => go({action: "run", dry_run: true})}, "Dry run (nothing is written)"),
-      h("button", {class: "danger btn-lg", style: "margin-top:8px", disabled: !ready || st.busy, onclick: () => liveConfirm()}, "Load to target…"));
+      h("button", {class: "primary btn-lg", style: "margin-top:8px", disabled: !ready || st.busy, onclick: () => liveConfirm()}, "Load to target…"));
     if (cards.length) { cards[0].mark(!!tbl.value.trim()); cards[1].mark(!!tobj.value.trim()); fieldsCard.mark(st.rows.length > 0 && openReq() === 0 && mapped() > 0); cards[2].mark(st.rows.length > 0 && (op.value === "create" || !!ext.value.trim()) && nameOk()); }
   }
   function drawAll() { drawFlow(); drawFields(); drawSummary(); }
@@ -1988,7 +1987,7 @@ async function viewLoad(_, main) {
     try { assemble(); } catch (e) { return msg.replaceChildren(errBox(e.message)); }
     const input = h("input", {placeholder: "type yes"});
     modal("Start a live load", h("div", {}, h("div", {class: "note warn"}, `This writes real records into ${tgtSel.value} · ${tobj.value.trim()}.`),
-      h("p", {class: "hint"}, "Run a dry run first. Re-running a 'create' load can create duplicates; use upsert with an external-id field to make it safe to repeat."), input),
+      h("p", {class: "hint"}, "Validate against the target first. Re-running a 'create' load can create duplicates; use upsert with an external-id field to make it safe to repeat."), input),
       [{label: "Cancel"}, {label: "Start live load", danger: true, onclick: async () => { if (input.value.trim().toLowerCase() !== "yes") { toast("Type yes to confirm"); return true; }
         go({action: "run", dry_run: false, confirm: true}); }}]);
   }
@@ -2728,7 +2727,7 @@ async function viewRun(_, main) {
   const log = h("div", {class: "log"}, "Job output will appear here as it runs…"), status = h("span", {class: "badge"}, "idle"), result = h("div", {});
   const resume = h("input", {type: "checkbox"});
   const resultsDb = h("select", {}, h("option", {value: ""}, "- no -"), S.state.connections.filter(c => c.type === "sql").map(c => h("option", {value: c.name}, c.name)));
-  main.append(h("h2", {}, "Run"), h("p", {class: "sub"}, "Check your mappings, rehearse with a dry run, then load for real. One job runs at a time."));
+  main.append(h("h2", {}, "Run"), h("p", {class: "sub"}, "Check your mappings, then load. One job runs at a time."));
   if (!enabled.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "🧭"), h("b", {}, "Nothing to run yet"), h("p", {}, "Create and enable at least one mapping first."), h("a", {class: "btn primary", href: "#/mappings"}, "Go to mappings")));
   main.append(h("div", {class: "card"}, h("b", {}, "Objects to include"),
     h("div", {class: "row", style: "margin:8px 0"}, enabled.map(m => h("label", {style: "margin:0;display:flex;gap:5px;color:var(--ink);font-size:13px"},
@@ -2742,8 +2741,7 @@ async function viewRun(_, main) {
     h("button", {onclick: () => start({action: "validate"})}, "Validate"),
     h("button", {onclick: () => start({action: "validate", remote: true})}, "Validate against target"),
     h("button", {onclick: () => start({action: "plan"})}, "Show plan"),
-    h("button", {class: "primary", onclick: () => start({action: "run", dry_run: true})}, "Dry run"),
-    h("button", {class: "danger", onclick: () => liveConfirm()}, "Live run…"));
+    h("button", {class: "primary", onclick: () => liveConfirm()}, "Load…"));
   const elapsed = h("span", {class: "hint"}, ""), prog = h("span", {class: "hint"}, "");
   let jobId = null;
   const cancelBtn = h("button", {class: "sm danger", style: "display:none", onclick: async () => {
@@ -2756,7 +2754,7 @@ async function viewRun(_, main) {
   function liveConfirm() {
     const input = h("input", {placeholder: "type yes"});
     modal("Start a live load", h("div", {}, h("div", {class: "note warn"}, `This writes real records into: ${targetsOf() || "(no target)"}`),
-      h("p", {}, "Objects: " + objects().join(", ")), h("p", {class: "hint"}, "Run a dry run first. Re-running a 'create' mapping without Resume can create duplicates."), input),
+      h("p", {}, "Objects: " + objects().join(", ")), h("p", {class: "hint"}, "Validate against the target first. Re-running a 'create' mapping without Resume can create duplicates."), input),
       [{label: "Cancel"}, {label: "Start live load", danger: true, onclick: async () => {
         if (input.value.trim().toLowerCase() !== "yes") { toast("Type yes to confirm"); return true; }
         start({action: "run", dry_run: false, confirm: true}); }}]);
@@ -2812,12 +2810,9 @@ async function viewResults(_, main) {
   const r = await api("GET", "/api/runs");
   main.append(pipelineBar("results"), h("h2", {}, "Results"), h("p", {class: "sub"}, `Every run is saved in ${S.state.output_dir} with its files, so you can review and download them any time.`));
   main.append(reportCard());
-  if (!r.runs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📊"), h("b", {}, "No runs yet"), h("p", {}, "Results of every dry run and live load will show up here."), h("a", {class: "btn primary", href: "#/run"}, "Go to Run")));
-  let kind = "all";
-  const box = searchBox(main, "tbody tr", (tr) => kind === "all" || tr.dataset.kind === kind);
-  const chips = [["all", "All"], ["live", "Live"], ["dry", "Dry runs"]].map(([k, label]) => h("button", {class: "chip" + (k === kind ? " on" : ""), onclick: (e) => {
-    kind = k; chips.forEach(c => c.classList.toggle("on", c === e.target)); box.refresh(); }}, label));
-  main.append(box, h("div", {class: "chips"}, chips));
+  if (!r.runs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📊"), h("b", {}, "No runs yet"), h("p", {}, "Results of every load will show up here."), h("a", {class: "btn primary", href: "#/run"}, "Go to Run")));
+  const box = searchBox(main, "tbody tr", () => true);
+  main.append(box);
   main.append(h("div", {class: "scroll"}, h("table", {}, h("thead", {}, h("tr", {}, ["Job", "Type", "Objects", "Loaded", "Problems", ""].map(t => h("th", {}, t)))),
     h("tbody", {}, r.runs.map(run => h("tr", {"data-kind": run.dry_run ? "dry" : "live"}, h("td", {}, run.id), h("td", {}, h("span", {class: "badge " + (run.dry_run ? "" : "ok")}, run.dry_run ? "dry run" : "live")),
       h("td", {}, run.objects.join(", ")), h("td", {class: "num"}, run.loaded), h("td", {class: "num"}, run.failed ? h("span", {class: "badge warn"}, run.failed) : 0),
@@ -2869,7 +2864,7 @@ function reportCard() {
   const type = h("select", {}, h("option", {value: "extract"}, "Extract"), h("option", {value: "load"}, "Load"), h("option", {value: "activity"}, "Activity"));
   const rng = dateRange(() => generate());
   const status = h("select", {}, h("option", {value: ""}, "Any status"), h("option", {value: "ok"}, "Succeeded"), h("option", {value: "failed"}, "Has failures"));
-  const mode = h("select", {}, h("option", {value: ""}, "Live + dry runs"), h("option", {value: "live"}, "Live only"), h("option", {value: "dry run"}, "Dry runs only"));
+  const mode = h("select", {}, h("option", {value: ""}, "All runs"), h("option", {value: "live"}, "Loads only"));
   const tableSel = {value: ""}; let known = [];                 // the extracted table named in the search box, if any
   const tableList = h("datalist", {id: "rpt-tables"});
   const text = h("input", {placeholder: "Table name or search…", list: "rpt-tables", autocomplete: "off"});

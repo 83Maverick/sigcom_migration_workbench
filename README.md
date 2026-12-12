@@ -41,7 +41,7 @@ Database drivers are separate installs: `psycopg2-binary` (PostgreSQL), `pymysql
 
 | Area | What you get |
 |---|---|
-| Web UI | Add and test connections, build mappings with **auto-match**, validate / dry-run / run with a live log, browse every run's files |
+| Web UI | Add and test connections, build mappings with **auto-match**, validate / load with a live log, browse every run's files |
 | Mapping | One YAML per object: field -> field, multi-column fields, constants, defaults, required flags, validation rules; each mapping can use its own source and target connection |
 | Transforms | 25+ built-ins (picklist/value maps, multi-select, dates, UTC datetimes, numbers, booleans, phone, email, HTML strip, regex, concat, template ...) plus your own via `@register` |
 | Relationships | Source ID -> target ID cross-reference (SQLite) for lookups; **deferred second pass** for self-references such as `Account.ParentId` |
@@ -62,7 +62,7 @@ python -m sigcom serve [--port 8765] [--no-browser]
    then **Load fields & auto-match**. Columns are paired by normalised name (`Billing_City` ==
    `billing_city__c` == `BillingCity`), type-based transforms are suggested, required target
    fields that need a human decision are listed. Refine in the grid, or switch to raw YAML.
-3. **Run** - *Validate*, *Validate against target*, *Show plan*, *Dry run*, then *Live run*
+3. **Run** - *Validate*, *Validate against target*, *Show plan*, then *Load*
    (asks you to type `yes`, names the target systems). The log streams live.
 4. **Results** - every run folder with its summary table; preview or download any output file.
 
