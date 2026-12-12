@@ -12,6 +12,11 @@ pip install -r requirements.txt
 python -m sigcom serve          # opens http://localhost:8765
 ```
 
+On Windows, double-click **SMW.vbs** (or the Desktop shortcut made by `Create-Desktop-Shortcut.ps1`) to run it with no terminal window; it opens the browser, and a second click just reopens the page. `Stop-SMW.bat` stops it; messages go to `output/smw-server.log`.
+
+```
+```
+
 ## Deploying
 
 See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration, running as a service, the authenticating reverse proxy that is mandatory (the UI has no login), a Docker option, the go-live checklist and troubleshooting.
