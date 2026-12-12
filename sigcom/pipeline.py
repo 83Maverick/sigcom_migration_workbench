@@ -287,6 +287,12 @@ class MigrationPipeline:
     # ------------------------------------------------------------------ wrap-up
     def _finish(self) -> None:
         if not self.dry_run:
+            from .reports import write_results_csv
+            for obj in self.objects:
+                try:
+                    write_results_csv(obj.name, self.out_dir)
+                except Exception as exc:  # the CSV is a convenience copy of the loader's results
+                    log.warning("[%s] Could not write the results CSV: %s", obj.name, exc)
             if self.run.loader_files:
                 try:
                     export_loader_files(self.settings, self.objects, self.out_dir, self.xref)

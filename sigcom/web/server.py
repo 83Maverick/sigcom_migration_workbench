@@ -607,7 +607,7 @@ class App(ToolsMixin):
 
     def run_detail(self, run_id: str) -> dict:
         d = self.run_dir(run_id)
-        files = sorted(str(p.relative_to(d)).replace("\\", "/") for p in d.rglob("*") if p.is_file())
+        files = sorted(str(p.relative_to(d)).replace("\\", "/") for p in d.rglob("*") if p.is_file() and not _internal(p))
         return {"id": run_id, "summary": self._summary(d), "files": [{"path": f, "size": (d / f).stat().st_size} for f in files]}
 
     def run_file(self, run_id: str, rel: str) -> Path:
@@ -670,6 +670,11 @@ def build_routes(app: App) -> list[Route]:
         R("GET", r"/api/runs", lambda m, q, b: app.runs()),
         R("GET", r"/api/runs/([^/]+)", lambda m, q, b: app.run_detail(m[0])),
     ]
+
+
+def _internal(path: Path) -> bool:
+    """The loader's own working files (raw results spool); the readable CSV of each is what users see."""
+    return path.name.endswith(("_results.jsonl", "_results.json")) and path.with_suffix(".csv").exists()
 
 
 def _report_key(kind: str, row: dict, table: str = "") -> str:
@@ -845,7 +850,7 @@ def make_handler(app: App, port: int):
             run_dir = app.run_dir(run_id)
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                for f in sorted(p for p in run_dir.rglob("*") if p.is_file()):
+                for f in sorted(p for p in run_dir.rglob("*") if p.is_file() and not _internal(p)):
                     zf.write(f, f"{run_id}/{f.relative_to(run_dir).as_posix()}")
             self._send(200, buf.getvalue(), "application/zip",
                        {"Content-Disposition": f'attachment; filename="{run_id}.zip"'})

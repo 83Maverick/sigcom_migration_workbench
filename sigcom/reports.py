@@ -154,6 +154,26 @@ def _flat_errors(errors: list[dict]) -> tuple[str, str, str]:
     return ";".join(dict.fromkeys(types)), ";".join(dict.fromkeys(fields)), " | ".join(messages)
 
 
+def write_results_csv(obj_name: str, run_dir: Path) -> list[Path]:
+    """One readable CSV per pass with the target's answer for every row sent: ``<object>_results.csv`` (and
+    ``<object>_deferred_results.csv``). The ``.jsonl`` beside it is the loader's own working file."""
+    written = []
+    for suffix in ("", "_deferred"):
+        raw = Path(run_dir) / f"{obj_name}{suffix}_results.json"
+        if not (raw.with_suffix(".jsonl").exists() or raw.exists()):
+            continue
+        path = Path(run_dir) / f"{obj_name}{suffix}_results.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["row", "source_id", "status", "target_id", "error_type", "error_field", "error_message"])
+            for r in iter_results(raw):
+                etype, efield, emsg = _flat_errors(r.get("errors") or [])
+                w.writerow([r.get("_row", ""), r.get("_source_id", ""), r.get("responseStatus", ""),
+                            (r.get("data") or {}).get("id", ""), etype, efield, emsg])
+        written.append(path)
+    return written
+
+
 def _error_rows(obj: ObjectMapping, run_dir: Path) -> Iterator[dict]:
     # Primary pass and the deferred (self-lookup) pass each have their own raw file.
     for suffix, operation in (("", obj.operation), ("_deferred", "update")):
