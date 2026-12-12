@@ -444,6 +444,140 @@ input[list]::-webkit-calendar-picker-indicator{display:none!important}
 .xe-lab{color:var(--mute);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .xe-req{color:#e0a100;font-size:11px}
 .xe-flag{display:inline-block;font-size:10.5px;font-weight:650;padding:1px 8px;border-radius:999px;background:var(--soft);color:var(--mute);margin-right:4px} .xe-flag.ro{background:rgba(229,72,77,.15);color:#ff7378}
+
+/* ===================================================================================================
+   v4 design system - one colour per stage so you always know where you are
+   Extract = blue   Transform = violet   Load = orange   Results = cyan
+   SQL workbench = green   Field Explorer = pink   everything else = indigo.
+   Setting --accent on <body data-stage> recolours buttons, links, tabs, tiles and focus rings together.
+   =================================================================================================== */
+:root{
+  --c-extract:#2563eb; --c-transform:#7c3aed; --c-load:#ea580c; --c-results:#0891b2; --c-sql:#059669; --c-explorer:#db2777; --c-base:#4f46e5; --c-setup:#475569;
+  --bg:#f4f6fb; --panel:#ffffff; --soft:#f0f3f9; --line:#e1e6f0; --ink:#172033; --mute:#5d6b83;
+  --top:#0d1530; --radius:12px;
+  --shadow:0 1px 2px rgba(20,30,60,.05),0 4px 14px rgba(20,30,60,.06); --shadow-lg:0 14px 36px rgba(20,30,60,.16);
+  --ok:#15803d; --ok-bg:#dcfce7; --warn:#a16207; --warn-bg:#fef3c7; --err:#b91c1c; --err-bg:#fee2e2;
+  --accent-ink:#fff;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){
+    --c-extract:#5b9bff; --c-transform:#a78bfa; --c-load:#ff9a52; --c-results:#2dd4ee; --c-sql:#34d399; --c-explorer:#f472b6; --c-base:#818cf8; --c-setup:#94a3b8;
+    --bg:#0a1020; --panel:#111a2e; --soft:#17223a; --line:#233250; --ink:#e8eefb; --mute:#94a3c0; --top:#070c19;
+    --shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28); --shadow-lg:0 16px 40px rgba(0,0,0,.5);
+    --ok:#4ade80; --ok-bg:rgba(34,197,94,.14); --warn:#fbbf24; --warn-bg:rgba(245,158,11,.15); --err:#f87171; --err-bg:rgba(239,68,68,.15);
+    --accent-ink:#06101f;
+  }
+}
+:root[data-theme=dark]{
+  --c-extract:#5b9bff; --c-transform:#a78bfa; --c-load:#ff9a52; --c-results:#2dd4ee; --c-sql:#34d399; --c-explorer:#f472b6; --c-base:#818cf8; --c-setup:#94a3b8;
+  --bg:#0a1020; --panel:#111a2e; --soft:#17223a; --line:#233250; --ink:#e8eefb; --mute:#94a3c0; --top:#070c19;
+  --shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28); --shadow-lg:0 16px 40px rgba(0,0,0,.5);
+  --ok:#4ade80; --ok-bg:rgba(34,197,94,.14); --warn:#fbbf24; --warn-bg:rgba(245,158,11,.15); --err:#f87171; --err-bg:rgba(239,68,68,.15);
+  --accent-ink:#06101f;
+}
+body{--accent:var(--c-base)}
+body,body[data-stage]{--accent-soft:color-mix(in srgb,var(--accent) 11%,var(--panel));--accent-2:var(--accent)}
+body[data-stage=extract]{--accent:var(--c-extract)} body[data-stage=transform]{--accent:var(--c-transform)}
+body[data-stage=load]{--accent:var(--c-load)} body[data-stage=results]{--accent:var(--c-results)}
+body[data-stage=database]{--accent:var(--c-sql)} body[data-stage=explorer]{--accent:var(--c-explorer)}
+body[data-stage=connections],body[data-stage=users],body[data-stage=account]{--accent:var(--c-setup)}
+body{background:var(--bg);font-feature-settings:"cv11","ss01";letter-spacing:-.003em}
+::selection{background:color-mix(in srgb,var(--accent) 30%,transparent)}
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--mute) 45%,transparent) transparent}
+
+/* ---- top bar: the four stage colours as a brand stripe */
+.top{height:52px;background:var(--top);border-bottom:0;box-shadow:0 1px 0 rgba(255,255,255,.05)}
+.top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
+  background:linear-gradient(90deg,var(--c-extract) 0 25%,var(--c-transform) 25% 50%,var(--c-load) 50% 75%,var(--c-results) 75% 100%)}
+.top button{border-radius:9px;border-color:rgba(255,255,255,.18)}
+.top button.new{background:linear-gradient(135deg,var(--c-extract),var(--c-transform));border:0;color:#fff;box-shadow:0 2px 10px rgba(91,102,255,.45)}
+.avatar{background:linear-gradient(135deg,var(--c-transform),var(--c-explorer));box-shadow:0 0 0 2px rgba(255,255,255,.15)}
+
+/* ---- sidebar: coloured markers per stage */
+nav{width:228px;padding:14px 12px;background:var(--panel);top:52px;height:calc(100vh - 52px)}
+nav .sect{font-size:10.5px;letter-spacing:.1em;color:var(--mute);padding:16px 12px 6px;opacity:.9}
+nav a{--s:var(--c-base);padding:8px 12px;border-radius:10px;font-weight:500;color:var(--ink);position:relative}
+nav a[data-p=extract]{--s:var(--c-extract)} nav a[data-p=transform]{--s:var(--c-transform)} nav a[data-p=load]{--s:var(--c-load)} nav a[data-p=results]{--s:var(--c-results)}
+nav a[data-p=database]{--s:var(--c-sql)} nav a[data-p=explorer]{--s:var(--c-explorer)} nav a[data-p=connections],nav a[data-p=users],nav a[data-p=account]{--s:var(--c-setup)}
+nav a i{opacity:1}
+nav a i.sn{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;font-size:11.5px;font-weight:700;
+  color:var(--s);background:color-mix(in srgb,var(--s) 15%,transparent)}
+nav a:not(.on) i:not(.sn){filter:saturate(.9)}
+nav a:hover{background:color-mix(in srgb,var(--s) 9%,transparent)}
+nav a.on{background:color-mix(in srgb,var(--s) 14%,transparent);color:var(--s);font-weight:650;box-shadow:none}
+nav a.on::before{content:"";position:absolute;left:-12px;top:7px;bottom:7px;width:4px;border-radius:0 4px 4px 0;background:var(--s)}
+nav a.on i.sn{background:var(--s);color:#fff}
+
+/* ---- page frame */
+main{padding:0 34px 64px;max-width:1560px}
+.crumb{padding:18px 0 8px;font-size:12px} .crumb a{font-weight:600}
+.pagehead h2,main>h2{font-size:27px;font-weight:700;letter-spacing:-.025em}
+.pagehead h2::before,main>h2::before{content:"";display:inline-block;width:6px;height:.9em;border-radius:3px;background:var(--accent);margin-right:11px;vertical-align:-.1em}
+.sub{color:var(--mute);font-size:14px}
+h3{font-size:15px;font-weight:650;letter-spacing:-.01em}
+
+/* ---- cards, tiles, tables */
+.card{border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:18px 20px}
+.grid>.card,.qcard,.stage{transition:transform .14s,box-shadow .14s,border-color .14s}
+.grid>.card:hover,.qcard:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.tile{border:1px solid var(--line);border-left:0;border-top:4px solid var(--accent);border-radius:14px;box-shadow:var(--shadow);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 60%)}
+.tile b{font-size:28px;font-weight:700;letter-spacing:-.02em}
+.tile.ok{border-top-color:var(--ok)} .tile.warn{border-top-color:#f59e0b} .tile.err{border-top-color:var(--err)}
+table{border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+th{background:color-mix(in srgb,var(--accent) 7%,var(--soft));color:var(--mute);border-bottom:1px solid var(--line)}
+td{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+tbody tr:hover td{background:color-mix(in srgb,var(--accent) 7%,var(--panel))}
+
+/* ---- buttons, inputs */
+button,.btn{border:1px solid var(--line);background:var(--panel);font-weight:550;border-radius:10px;padding:7px 16px;box-shadow:0 1px 2px rgba(20,30,60,.05)}
+button:hover,.btn:hover{border-color:color-mix(in srgb,var(--accent) 60%,var(--line));color:var(--accent);background:var(--accent-soft)}
+button.primary,.btn.primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));border-color:var(--accent);color:#fff;
+  box-shadow:0 1px 2px rgba(0,0,0,.2),0 4px 12px color-mix(in srgb,var(--accent) 38%,transparent)}
+button.primary:hover,.btn.primary:hover{filter:brightness(1.08);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));color:#fff;transform:translateY(-1px)}
+button.danger{color:var(--err)} button.danger:hover{border-color:var(--err);color:var(--err);background:var(--err-bg)}
+input,select,textarea{border:1px solid var(--line);background:color-mix(in srgb,var(--panel) 94%,var(--soft));border-radius:10px;padding:9px 12px}
+input:hover,select:hover,textarea:hover{border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+input:focus,select:focus,textarea:focus,button:focus-visible,.btn:focus-visible,a:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent);background:var(--panel)}
+label{font-size:12px;font-weight:650;color:var(--mute);letter-spacing:.01em}
+.chip.on,.chips button.on,.seg button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+
+/* ---- status colour coding: pills with a dot */
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:650;padding:2px 10px;border-radius:999px;background:var(--soft);color:var(--mute)}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
+.badge.ok{background:var(--ok-bg);color:var(--ok)} .badge.err{background:var(--err-bg);color:var(--err)} .badge.warn{background:var(--warn-bg);color:var(--warn)}
+.note{border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-left-width:4px;border-radius:12px;padding:11px 15px}
+
+/* ---- pipeline bar and home stages carry their stage colour */
+.stages .stage:nth-child(1),.pbar a.pb-step:nth-of-type(1){--accent:var(--c-extract)}
+.stages .stage:nth-child(2),.pbar a.pb-step:nth-of-type(2){--accent:var(--c-transform)}
+.stages .stage:nth-child(3),.pbar a.pb-step:nth-of-type(3){--accent:var(--c-load)}
+.stages .stage:nth-child(4),.pbar a.pb-step:nth-of-type(4){--accent:var(--c-results)}
+.stage{border-radius:18px;border:1px solid var(--line);border-top:4px solid var(--accent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,var(--panel)),var(--panel) 70%)}
+.stage .si{background:color-mix(in srgb,var(--accent) 16%,transparent);border-radius:14px}
+.stage small{color:var(--accent)}
+.pbar a.pb-step{color:var(--mute)}
+.pbar a.pb-step.on{color:var(--accent);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--panel));font-weight:700}
+.pbar a.pb-step .pb-n{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.pbar a.pb-step.on .pb-n,.pbar a.pb-step.past .pb-n{background:var(--accent);color:#fff}
+.pbar a.pb-step.past{color:var(--ink)}
+
+a.cn.step[href="#/extract"]{--accent:var(--c-extract)} a.cn.step[href="#/transform"]{--accent:var(--c-transform)} a.cn.step[href="#/load"]{--accent:var(--c-load)} a.cn.step[href="#/results"]{--accent:var(--c-results)}
+a.cn.step .sn2{background:var(--accent);color:#fff}
+a.cn.step:hover{border-color:var(--accent);box-shadow:0 6px 18px color-mix(in srgb,var(--accent) 30%,transparent)}
+.sumbox{top:76px;border-radius:18px}
+.sumbox-h{background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 80%,#000),var(--accent));letter-spacing:.01em}
+.sc-n{background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent)}
+/* ---- modals, toasts, empty states */
+.modal{border-radius:18px;border:1px solid var(--line);box-shadow:var(--shadow-lg);background:var(--panel)}
+.modal>h3{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 8%,var(--soft)),var(--soft));border-bottom:1px solid var(--line);font-size:16px;padding:16px 24px}
+.modal-bg{backdrop-filter:blur(3px);background:rgba(6,10,24,.55)}
+.toast{border-radius:12px;background:#10192e;border:1px solid rgba(255,255,255,.1);border-left:4px solid var(--accent);box-shadow:var(--shadow-lg)}
+.empty{border:1.5px dashed var(--line);border-radius:18px;background:color-mix(in srgb,var(--accent) 3%,transparent)}
+.log{border-radius:14px;border:1px solid var(--line)}
+.wizard,.designer,.flow{border-radius:18px}
+.stepbtn.on{color:var(--accent);border-left-color:var(--accent)}
+.hint{color:var(--mute)}
+@media (max-width:900px){nav{display:none}main{padding:0 16px 40px}}
 </style>
 </head>
 <body>
@@ -866,6 +1000,7 @@ async function route() {
   if (stopPolling) { stopPolling(); stopPolling = null; }
   window.onbeforeunload = null;
   const path = location.hash.replace(/^#/, "") || "/";
+  document.body.dataset.stage = (path.split("/")[1] || "home").replace(/^mapping$/, "mappings");   // drives the per-stage colour
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.p === (path.split("/")[1] || "").replace(/^mapping$/, "mappings")));
   const main = $("#main"); main.replaceChildren(h("p", {class: "sub"}, "Loading…"));
   try {
