@@ -893,8 +893,8 @@ async function quitServer() {
     try { await api("POST", "/api/server/stop", {force}); }
     catch (e) { toast(/not found/i.test(e.message) ? "This copy of SMW was started before the Quit button existed - close it once (Ctrl+C in its window, or end the python process in Task Manager), then start it again from SMW.exe." : e.message); return true; }
     document.body.replaceChildren(h("div", {style: "min-height:100vh;display:grid;place-items:center;text-align:center;font-family:system-ui;color:#94a3c0;background:#0a1020"},
-      h("div", {}, h("img", {src: "/logo-mark.svg", width: 56, alt: ""}), h("h2", {style: "color:#e8eefb;margin:14px 0 4px"}, "SMW has stopped"),
-        h("p", {}, "You can close this tab. Start it again from the SMW shortcut."))));
+      h("div", {}, h("img", {src: "/logo-mark.svg", width: 56, alt: ""}), h("h2", {style: "color:#e8eefb;margin:14px 0 4px"}, "SMW is closed"),
+        h("p", {}, "You can close this tab. To open SMW again, double-click the SMW icon."))));
   };
   modal("Quit SMW?", h("div", {}, h("p", {}, "This stops the SMW server on this computer. Everyone using it will be disconnected until it is started again."),
     running ? h("div", {class: "note warn"}, "A job is running right now. Quitting will interrupt it; a load can be resumed later with Resume.") : null),
