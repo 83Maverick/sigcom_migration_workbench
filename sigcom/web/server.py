@@ -345,7 +345,7 @@ class App(ToolsMixin):
         conn = self._connector(name)
         try:
             out = {"objects": conn.list_objects()}
-            if conn.type == "sql":
+            if conn.type in ("sql", "snowflake", "databricks"):
                 from ..staging import table_kinds
                 try:
                     out["kinds"] = table_kinds(conn)

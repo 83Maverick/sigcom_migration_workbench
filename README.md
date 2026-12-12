@@ -28,6 +28,8 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration
 | **Amazon S3** | yes | yes | Files in a bucket (also S3-compatible storage such as MinIO via *Custom endpoint*). Credentials: access key + secret, or leave empty to use the machine's AWS profile / environment / IAM role. Needs `pip install boto3`. |
 | **Azure Blob Storage** | yes | yes | Files in a container (ADLS Gen2 accounts work too). Auth: connection string, or account name + key / SAS token. Needs `pip install azure-storage-blob`. |
 | **Google Cloud Storage** | yes | yes | Files in a bucket. Auth: path to a service-account key file, or leave empty for Application Default Credentials. Needs `pip install google-cloud-storage`. |
+| **Snowflake** | yes | yes | Tables and views through account, user, password, warehouse, database and schema. Also works as the staging database. Needs `pip install snowflake-sqlalchemy`. |
+| **Databricks** | yes | yes | SQL warehouse tables through server hostname, HTTP path and a personal access token. Also works as the staging database. Needs `pip install databricks-sql-connector`. |
 
 Need another system? Write one class and `@register_connector` it (see
 [Adding a connector](#adding-a-connector)).
@@ -280,6 +282,13 @@ Salesforce expects loads of hundreds of thousands of rows. Rows per job: `bulk_b
 Salesforce does not return bulk results in submission order, so each result is matched back to the row it
 echoes. A blank value leaves a field unchanged and a null is sent as `#N/A`. Combine with `workers` to run
 several jobs at once (mind Salesforce's concurrent-job limits).
+
+**Veeva Vault Loader.** With `bulk: true` on the Vault connection, every batch is one Vault Loader job (stage the
+CSV in file staging, start the load, poll the job, read the success and failure logs). Rows per job:
+`bulk_batch_size` (default 10,000). Results are paired to rows by the log's row number when it has one, and
+by order only when one of the two logs is empty; anything that cannot be matched is reported as a failed row
+rather than guessed. This path has been tested against a simulated Vault only - run a small load in a sandbox
+first and compare the Loader logs.
 
 **Changed rows only (incremental extract).** On the Extract page, in *Append* mode, enter a modified-at column
 (for example `SystemModstamp`, `LastModifiedDate` or `updated_at`). The extract then pulls only rows whose value

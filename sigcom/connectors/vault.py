@@ -12,9 +12,16 @@ Endpoints used:
   GET  /api/{v}/metadata/vobjects[/{object}]      object list / field metadata
   GET  /api/{v}/objects/picklists/{picklist}      picklist values
   POST /api/{v}/query                             VQL (reconcile)
+  Bulk mode (Vault Loader):
+  PUT  /api/{v}/services/file_staging/items/{path}          upload the CSV to file staging
+  POST /api/{v}/services/loader/load                        start the load job
+  GET  /api/{v}/services/jobs/{job_id}                      poll the job
+  GET  /api/{v}/services/loader/{job_id}/tasks/{task}/successlog | failurelog   per-row results (CSV)
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import random
@@ -135,6 +142,10 @@ class VaultConnector(SourceConnector, TargetConnector):
         param("migration_mode", "Record Migration Mode", "bool", default=True,
               help="Needs the Record Migration permission"),
         param("no_triggers", "Skip triggers", "bool", default=False, help="Only with migration mode"),
+        param("bulk", "Load with Vault Loader", "bool", default=False,
+              help="Sends each batch as one asynchronous Loader job - far fewer API calls for large loads"),
+        param("bulk_batch_size", "Loader rows per job", "number", default=10000),
+        param("bulk_timeout_seconds", "Loader job timeout (s)", "number", default=3600),
         param("timeout_seconds", "Timeout (s)", "number", default=120),
         param("max_retries", "Max retries", "number", default=5),
         param("burst_limit_threshold", "Pause when burst calls left <", "number", default=50),
@@ -145,6 +156,9 @@ class VaultConnector(SourceConnector, TargetConnector):
     def __init__(self, name: str, config: dict):
         super().__init__(name, config)
         self.s = VaultSettings.from_config(name, self.config)
+        self.bulk_mode = as_bool(self.get("bulk", False))
+        if self.bulk_mode:
+            self.max_batch_size = int(self.get("bulk_batch_size", 10000) or 10000)
         self.http = requests.Session()
         self.session_id: Optional[str] = None
         self._auth_ready = False
@@ -239,6 +253,7 @@ class VaultConnector(SourceConnector, TargetConnector):
         """
         self._ensure_auth()
         extra_headers = kwargs.pop("headers", None)
+        want_text = kwargs.pop("text", False)       # Loader logs come back as CSV, not JSON
         last_error: Any = None
         for attempt in range(1, self.s.max_retries + 1):
             sid = self.session_id
@@ -265,6 +280,11 @@ class VaultConnector(SourceConnector, TargetConnector):
                 self._backoff(attempt, f"HTTP {resp.status_code} on {method} {path}")
                 continue
 
+            if want_text and "json" not in resp.headers.get("Content-Type", "").lower():
+                if resp.status_code >= 400:
+                    raise ConnectorError(f"{method} {path} failed: HTTP {resp.status_code} {resp.text[:300]}",
+                                         status=resp.status_code)
+                return {"responseStatus": "SUCCESS", "_text": resp.text}
             body = self._json(resp)
             if body.get("responseStatus") == "FAILURE":
                 types = {e.get("type") for e in body.get("errors", [])}
@@ -299,6 +319,8 @@ class VaultConnector(SourceConnector, TargetConnector):
                       id_param: Optional[str] = None) -> list[dict]:
         """Create/upsert/update up to 500 records. Returns one result per input record,
         in input order: {"responseStatus": "SUCCESS"|"WARNING"|"FAILURE", "data": {...}, "errors": [...]}."""
+        if self.bulk_mode:
+            return self._bulk_write(object_name, records, operation, id_param)
         method = "PUT" if operation == "update" else "POST"
         params = {"idParam": id_param} if id_param and operation in ("upsert", "update") else None
         headers = {}
@@ -316,6 +338,89 @@ class VaultConnector(SourceConnector, TargetConnector):
         results = body.get("data") or []
         if len(results) != len(records):
             raise ConnectorError(f"Vault returned {len(results)} results for {len(records)} records")
+        return results
+
+    # ------------------------------------------------------------------ Vault Loader (bulk)
+    def _bulk_write(self, object_name: str, records: list[dict], operation: str,
+                    id_param: Optional[str]) -> list[dict]:
+        """One Vault Loader job per batch: stage the CSV, start the load, wait, read the per-row logs.
+
+        Loader logs list rows in the order submitted, so results are paired by position; a row id
+        column in the logs, when present, takes precedence. Counts that do not add up fail the
+        unmatched rows instead of guessing."""
+        headers: list[str] = []
+        for rec in records:
+            headers += [k for k in rec if k not in headers]
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(headers)
+        for rec in records:
+            writer.writerow(["" if rec.get(h) is None else ("true" if rec[h] is True else "false" if rec[h] is False else str(rec[h]))
+                             for h in headers])
+        stage = f"/sigcom/{object_name}-{int(time.time() * 1000)}-{random.randint(1000, 9999)}.csv"
+        body = self._request("PUT", f"/services/file_staging/items{stage}", data=buf.getvalue().encode("utf-8"),
+                             headers={"Content-Type": "application/octet-stream"}, idempotent=True)
+        if body.get("responseStatus") != "SUCCESS":
+            raise ConnectorError(f"Cannot stage Loader file: {format_errors(body.get('errors'))}", body.get("errors"))
+        spec = {"object_type": "vobjects__v", "object": object_name,
+                "action": "create" if operation == "create" else operation, "file": stage, "order": 1}
+        if operation in ("upsert", "update") and id_param:
+            spec["idparam"] = id_param
+        started = self._request("POST", "/services/loader/load", json=[spec], idempotent=False,
+                                headers={"Content-Type": "application/json"})
+        if started.get("responseStatus") != "SUCCESS":
+            raise ConnectorError(f"Loader job not started: {format_errors(started.get('errors'))}", started.get("errors"))
+        job_id = started.get("job_id")
+        tasks = started.get("tasks") or []
+        task_id = (tasks[0].get("task_id") if tasks else None) or 1
+
+        deadline = time.time() + int(self.get("bulk_timeout_seconds", 3600) or 3600)
+        wait = 3.0
+        while True:
+            info = self._request("GET", f"/services/jobs/{job_id}").get("data") or {}
+            status = str(info.get("status", "")).upper()
+            if status and status not in ("SCHEDULED", "QUEUED", "RUNNING", "IN_PROGRESS", "PENDING"):
+                break
+            if time.time() > deadline:
+                raise ConnectorError(f"Loader job {job_id} did not finish in time (status {status or 'unknown'})")
+            time.sleep(wait)
+            wait = min(wait * 1.5, 20.0)
+        if status in ("ERROR", "FAILED", "CANCELLED", "CANCELED"):
+            raise ConnectorError(f"Loader job {job_id} {status.lower()}")
+
+        def log_rows(kind: str) -> list[dict]:
+            got = self._request("GET", f"/services/loader/{job_id}/tasks/{task_id}/{kind}", text=True)
+            return list(csv.DictReader(io.StringIO(got.get("_text", ""))))
+
+        ok, bad = log_rows("successlog"), log_rows("failurelog")
+        results: list[Optional[dict]] = [None] * len(records)
+
+        def place(rows: list[dict], make) -> None:
+            keyed = [r for r in rows if str(r.get("rowId") or r.get("row_id") or "").isdigit()]
+            if rows and len(keyed) == len(rows):          # explicit 1-based row number in the log
+                for r in rows:
+                    i = int(r.get("rowId") or r.get("row_id")) - 1
+                    if 0 <= i < len(results) and results[i] is None:
+                        results[i] = make(r)
+
+        place(ok, lambda r: {"responseStatus": "SUCCESS", "data": {"id": r.get("id") or r.get("ID")}})
+        place(bad, lambda r: {"responseStatus": "FAILURE", "errors": [{
+            "type": r.get("errorType") or "LOAD_ERROR", "message": r.get("errorMessage") or r.get("error") or "rejected"}]})
+        if any(r is None for r in results) and len(ok) + len(bad) == len(records) and not any(
+                r.get("rowId") or r.get("row_id") for r in ok + bad):
+            # No row numbers: fall back to log order - successes and failures interleave as submitted,
+            # so only trust it when one of the two logs is empty.
+            if not bad:
+                for i, r in enumerate(ok):
+                    results[i] = {"responseStatus": "SUCCESS", "data": {"id": r.get("id") or r.get("ID")}}
+            elif not ok:
+                for i, r in enumerate(bad):
+                    results[i] = {"responseStatus": "FAILURE", "errors": [{
+                        "type": r.get("errorType") or "LOAD_ERROR", "message": r.get("errorMessage") or "rejected"}]}
+        for i, r in enumerate(results):
+            if r is None:
+                results[i] = {"responseStatus": "FAILURE", "errors": [{
+                    "type": "NO_RESULT", "message": f"Loader job {job_id} gave no matching result for this row - check the Vault Loader logs"}]}
         return results
 
     # ------------------------------------------------------------------ metadata & query

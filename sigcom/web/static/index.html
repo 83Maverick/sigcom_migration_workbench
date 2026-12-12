@@ -952,6 +952,8 @@ async function viewHome(_, main) {
 /* ---------- Connections ---------- */
 const SYS_ART = {
   csv: ["#2e9e6b", '<rect x="10" y="11" width="20" height="18" rx="2.5" fill="none" stroke="#fff" stroke-width="2.2"/><path d="M10 17.5h20M10 23.5h20M20 11v18" stroke="#fff" stroke-width="2"/>'],
+  snowflake: ["#29b5e8", '<g stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M20 8v24M9.6 14l20.8 12M9.6 26l20.8-12"/></g>'],
+  databricks: ["#e8452c", '<g fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"><path d="M10 15l10-5 10 5-10 5z"/><path d="M10 21l10 5 10-5"/><path d="M10 27l10 5 10-5"/></g>'],
   sql: ["#3b82c4", '<g fill="none" stroke="#fff" stroke-width="2.2"><ellipse cx="20" cy="13" rx="9" ry="3.5"/><path d="M11 13v14c0 2 4 3.5 9 3.5s9-1.5 9-3.5V13"/><path d="M11 20c0 2 4 3.5 9 3.5s9-1.5 9-3.5"/></g>'],
   salesforce: ["#1ea7e1", '<path d="M13.5 28a5.5 5.5 0 0 1-.9-10.9A7.5 7.5 0 0 1 26.6 15.6 6 6 0 0 1 28 28z" fill="#fff"/>'],
   s3: ["#e8871e", '<path d="M12 29a5.5 5.5 0 0 1-.9-10.9A8 8 0 0 1 26.8 16 6.2 6.2 0 0 1 28.5 29z" fill="#fff"/><text x="20" y="26.5" text-anchor="middle" font-family="Segoe UI,Arial" font-weight="800" font-size="9.5" fill="#e8871e">S3</text>'],
@@ -976,6 +978,7 @@ function sysIcon(type, px) {
   return box;
 }
 const typeIcon = (t) => sysIcon(t);
+const isSql = (c) => ["sql", "snowflake", "databricks"].includes(c.type);
 const connOf = (name) => S.state.connections.find(c => c.name === name);
 function connChip(name) {
   const c = connOf(name || S.state.defaults.source) || null;
@@ -1911,7 +1914,7 @@ function logLine(line) { return h("div", {class: /ERROR|ABORTED|UNEXPECTED/.test
 
 /* ---------- Load: staging table -> target system ---------- */
 async function viewLoad(_, main) {
-  const dbs = S.state.connections.filter(c => c.type === "sql"), tgts = targets();
+  const dbs = S.state.connections.filter(c => isSql(c)), tgts = targets();
   main.append(pipelineBar("load"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Load"),
     h("div", {class: "sub", style: "margin:0"}, "Send the Load table built in Transform (inj_…) to the target object. Its columns already carry the final values, so fields match one-to-one; validate against the target, then load. Successes and errors are written back to the database."))));
   if (!dbs.length || !tgts.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📤"),
@@ -2095,7 +2098,7 @@ async function viewLoad(_, main) {
 
 /* ---------- Extract: source system -> staging table ---------- */
 async function viewExtract(_, main) {
-  const srcs = sources(), dbs = S.state.connections.filter(c => c.type === "sql");
+  const srcs = sources(), dbs = S.state.connections.filter(c => isSql(c));
   main.append(pipelineBar("extract"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Extract"),
     h("div", {class: "sub", style: "margin:0"}, "Copy an object from a source system into a table in your staging database. The table is created for you from the source's columns."))));
   if (!srcs.length || !dbs.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "📥"),
@@ -2340,7 +2343,7 @@ const ICONS = {
 };
 const ico = (name, size = 16) => { const el = h("span", {class: "ico"}); el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`; return el; };
 function viewDatabase(_, main) {
-  const dbs = S.state.connections.filter(c => c.type === "sql");
+  const dbs = S.state.connections.filter(c => isSql(c));
   const head = h("div", {class: "pagehead wbhead"}, h("div", {class: "grow"}, h("h2", {}, "SQL Workbench"),
     h("div", {class: "sub", style: "margin:0"}, "Browse your tables and run any SQL. To build a Load table step by step, use Transform.")));
   main.append(head);
@@ -2442,7 +2445,7 @@ function viewDatabase(_, main) {
 
 /* ---------- Transform: Extract table -> Load table (visual rules or SQL) ---------- */
 async function viewTransform(_, main) {
-  const dbs = S.state.connections.filter(c => c.type === "sql"), tgts = targets();
+  const dbs = S.state.connections.filter(c => isSql(c)), tgts = targets();
   main.append(pipelineBar("transform"), h("div", {class: "pagehead"}, h("div", {class: "grow"}, h("h2", {}, "Transform"),
     h("div", {class: "sub", style: "margin:0"}, "Turn the raw Extract table into a Load table: one column per target field, holding the final transformed values. Build it with visual rules or with SQL - both produce the same Load table, which the Load step then sends as-is."))));
   if (!dbs.length || !tgts.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "🔀"),
@@ -2796,7 +2799,7 @@ async function viewRun(_, main) {
   const chosen = new Set(enabled.map(m => m.name));
   const log = h("div", {class: "log"}, "Job output will appear here as it runs…"), status = h("span", {class: "badge"}, "idle"), result = h("div", {});
   const resume = h("input", {type: "checkbox"});
-  const resultsDb = h("select", {}, h("option", {value: ""}, "- no -"), S.state.connections.filter(c => c.type === "sql").map(c => h("option", {value: c.name}, c.name)));
+  const resultsDb = h("select", {}, h("option", {value: ""}, "- no -"), S.state.connections.filter(c => isSql(c)).map(c => h("option", {value: c.name}, c.name)));
   main.append(h("h2", {}, "Run"), h("p", {class: "sub"}, "Check your mappings, then load. One job runs at a time."));
   if (!enabled.length) return main.append(h("div", {class: "card empty"}, h("div", {class: "big"}, "🧭"), h("b", {}, "Nothing to run yet"), h("p", {}, "Create and enable at least one mapping first."), h("a", {class: "btn primary", href: "#/mappings"}, "Go to mappings")));
   main.append(h("div", {class: "card"}, h("b", {}, "Objects to include"),
@@ -2928,7 +2931,7 @@ function dateRange(onChange) {
 }
 /* Report tool: extract or load report read from the database tables, filtered, viewable and downloadable as Excel or CSV */
 function reportCard() {
-  const dbs = S.state.connections.filter(c => c.type === "sql");
+  const dbs = S.state.connections.filter(c => isSql(c));
   const saved = sessionStorage.getItem("sigcom-db-conn");
   const conn = h("select", {}, dbs.map(c => h("option", {value: c.name, selected: c.name === saved}, c.name)));
   const type = h("select", {}, h("option", {value: "extract"}, "Extract"), h("option", {value: "load"}, "Load"), h("option", {value: "activity"}, "Activity"));

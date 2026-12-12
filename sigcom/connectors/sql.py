@@ -98,6 +98,7 @@ class SqlConnector(SourceConnector, TargetConnector):
     description = "Any SQLAlchemy database: PostgreSQL, MySQL, SQL Server, Oracle, SQLite ..."
     kinds = ("source", "target")
     params = _PARAMS
+    driver_hint = ""
 
     def __init__(self, name: str, config: dict):
         TargetConnector.__init__(self, name, config)
@@ -105,14 +106,18 @@ class SqlConnector(SourceConnector, TargetConnector):
         self._tables: dict[str, Any] = {}
 
     # ------------------------------------------------------------------ plumbing
+    def _url(self) -> str:
+        return str(self.get("url"))
+
     @property
     def engine(self):
         if self._engine is None:
             sa = _sa()
             try:
-                self._engine = sa.create_engine(str(self.get("url")), future=True, pool_pre_ping=True)
+                self._engine = sa.create_engine(self._url(), future=True, pool_pre_ping=True)
             except Exception as exc:  # bad URL / missing driver
-                raise ConnectorError(f"Cannot create database engine: {exc}") from None
+                raise ConnectorError(f"Cannot create database engine: {exc}"
+                                 + (f" - install the driver: {self.driver_hint}" if self.driver_hint else "")) from None
         return self._engine
 
     def close(self) -> None:
@@ -289,3 +294,64 @@ class SqlConnector(SourceConnector, TargetConnector):
         sa = _sa()
         with self.engine.connect() as conn:
             return int(conn.execute(sa.select(sa.func.count()).select_from(self._table(object_name))).scalar() or 0)
+
+
+def _quote_part(value: Any) -> str:
+    from urllib.parse import quote
+    return quote(str(value), safe="")
+
+
+@register_connector
+class SnowflakeConnector(SqlConnector):
+    type = "snowflake"
+    driver_hint = "pip install snowflake-sqlalchemy"
+    label = "Snowflake"
+    description = "Snowflake tables and views (source, target, staging). Needs: pip install snowflake-sqlalchemy"
+    kinds = ("source", "target")
+    params = [
+        param("account", "Account identifier", required=True, help="e.g. xy12345.eu-west-1  (orgname-account also works)"),
+        param("user", "User", required=True),
+        param("password", "Password", "password", required=True),
+        param("warehouse", "Warehouse", required=True),
+        param("database", "Database", required=True),
+        param("schema", "Schema", default="PUBLIC"),
+        param("role", "Role", help="Optional"),
+        param("id_column", "Primary key column", default="id",
+              help="Target only: column that identifies a record (returned as the target id)"),
+        param("create_tables", "Create missing tables", "bool", default=False,
+              help="Target only: create the table (TEXT columns) when it does not exist"),
+    ]
+
+    def _url(self) -> str:
+        q = f"?warehouse={_quote_part(self.get('warehouse'))}"
+        if self.get("role"):
+            q += f"&role={_quote_part(self.get('role'))}"
+        return (f"snowflake://{_quote_part(self.get('user'))}:{_quote_part(self.get('password'))}"
+                f"@{_quote_part(self.get('account'))}/{_quote_part(self.get('database'))}"
+                f"/{_quote_part(self.get('schema', 'PUBLIC'))}{q}")
+
+
+@register_connector
+class DatabricksConnector(SqlConnector):
+    type = "databricks"
+    driver_hint = "pip install databricks-sql-connector"
+    label = "Databricks"
+    description = "Databricks SQL warehouse tables (source, target, staging). Needs: pip install databricks-sql-connector"
+    kinds = ("source", "target")
+    params = [
+        param("host", "Server hostname", required=True, help="e.g. adb-1234567890.12.azuredatabricks.net"),
+        param("http_path", "HTTP path", required=True, help="SQL warehouse > Connection details > HTTP path"),
+        param("token", "Personal access token", "password", required=True),
+        param("catalog", "Catalog", default="main"),
+        param("schema", "Schema", default="default"),
+        param("id_column", "Primary key column", default="id",
+              help="Target only: column that identifies a record (returned as the target id)"),
+        param("create_tables", "Create missing tables", "bool", default=False,
+              help="Target only: create the table (TEXT columns) when it does not exist"),
+    ]
+
+    def _url(self) -> str:
+        host = re.sub(r"^https?://", "", str(self.get("host"))).strip("/")
+        return (f"databricks://token:{_quote_part(self.get('token'))}@{host}"
+                f"?http_path={_quote_part(self.get('http_path'))}&catalog={_quote_part(self.get('catalog', 'main'))}"
+                f"&schema={_quote_part(self.get('schema', 'default'))}")
