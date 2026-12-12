@@ -2,7 +2,7 @@
 
 Starts the web UI without a terminal and opens the browser. If SMW is already running it only opens the
 browser, so clicking the icon twice never starts a second copy. Messages go to output/smw-server.log.
-Stop it with Stop-SMW.bat."""
+Stop it with the Quit button in the UI."""
 import os
 import socket
 import sys
