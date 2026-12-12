@@ -138,7 +138,7 @@ The server listens on `127.0.0.1` only, rejects non-loopback `Host` headers, and
 `X-Sigcom-UI` header on every write. Users **sign in** with local accounts (the first visit creates the
 administrator; admins add users under *Users*). Passwords are stored as salted scrypt hashes in
 `config/users.json` (gitignored); every sign-in, user or connection change and job is recorded in
-`output/audit_log.jsonl` and shown under *Results → Activity*. Admins manage people under *Users* (name, email, role, enable/disable, reset password with "must change at next sign-in", per-user activity); everyone has a *My account* page (profile, password, own recent activity) and a welcome strip on the Pipeline home. Sign-in is not encryption: still keep it on
+`output/audit_log.jsonl` and shown under *Results → Activity*. People sign in with their username **or** their email address; an email can belong to one account only. Admins manage people under *Users* (name, email, role, enable/disable, reset password with "must change at next sign-in", per-user activity); everyone has a *My account* page (profile, password, own recent activity) and a welcome strip on the Pipeline home. Sign-in is not encryption: still keep it on
 `127.0.0.1`, an SSH tunnel or an HTTPS reverse proxy.
 
 ## Project layout

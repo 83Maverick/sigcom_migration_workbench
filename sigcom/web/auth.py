@@ -109,8 +109,22 @@ class Auth:
             if u is None:
                 raise AuthError("No such user", 404)
             self._set_contact(u, full_name, email)
+            self._unique_identity(users, u)
             self._save(users)
             return self._view(u)
+
+    @staticmethod
+    def _unique_identity(users: dict, u: dict) -> None:
+        """Sign-in accepts a username or an email, so neither may point at two accounts: an email can belong
+        to one account only, and no username may equal someone else's email (or the other way round)."""
+        mail, name = (u.get("email") or "").lower(), u["username"].lower()
+        for other in users.values():
+            if other is u or other["username"] == u["username"]:
+                continue
+            if mail and mail in ((other.get("email") or "").lower(), other["username"].lower()):
+                raise AuthError(f"The email {u['email']} is already used by another account", 409)
+            if name == (other.get("email") or "").lower():
+                raise AuthError(f"'{u['username']}' is already another account's email address", 409)
 
     @staticmethod
     def _set_contact(u: dict, full_name: Optional[str], email: Optional[str]) -> None:
@@ -166,6 +180,7 @@ class Auth:
             users[username] = {"username": username, "role": role, "password": hash_password(password),
                                "created": datetime.now().isoformat(timespec="seconds"), "must_change": bool(must_change)}
             self._set_contact(users[username], full_name, email)
+            self._unique_identity(users, users[username])
             self._save(users)
             return self._view(users[username])
 
@@ -187,6 +202,7 @@ class Auth:
                         s["role"] = role
             if full_name is not None or email is not None:
                 self._set_contact(u, full_name, email)
+                self._unique_identity(users, u)
             if disabled is not None:
                 if disabled:
                     if username == acting:
@@ -230,12 +246,14 @@ class Auth:
             if n >= MAX_FAILS and time.time() < until:
                 raise AuthError("Too many failed attempts. Wait a minute and try again.", 429)
             users = self._load()
-            u = next((x for k, x in users.items() if k.lower() == (username or "").strip().lower()), None)
+            who = (username or "").strip().lower()      # a username, or the account's email address
+            u = (next((x for k, x in users.items() if k.lower() == who), None)
+                 or next((x for x in users.values() if who and (x.get("email") or "").lower() == who), None))
             # always run one hash so a wrong username and a wrong password take the same time
             ok = verify_password(password or "", u["password"] if u else hash_password("x"))
             if not (u and ok):
                 self._fails[key] = (n + 1, time.time() + LOCK_SECONDS)
-                raise AuthError("Wrong username or password", 401)
+                raise AuthError("Wrong username/email or password", 401)
             if u.get("disabled"):
                 raise AuthError("This account is disabled. Ask an administrator to enable it.", 403)
             self._fails.pop(key, None)

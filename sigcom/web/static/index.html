@@ -489,7 +489,7 @@ async function showLogin() {
   if (loginOpen) return; loginOpen = true;
   let st = {}; try { st = await (await fetch("/api/auth/status")).json(); } catch {}
   const setup = !!st.setup_needed;
-  const user = h("input", {placeholder: "Username", autocomplete: "username"}), pass = h("input", {type: "password", placeholder: "Password", autocomplete: setup ? "new-password" : "current-password"});
+  const user = h("input", {placeholder: setup ? "Username" : "Username or email", autocomplete: "username"}), pass = h("input", {type: "password", placeholder: "Password", autocomplete: setup ? "new-password" : "current-password"});
   const pass2 = setup ? h("input", {type: "password", placeholder: "Repeat password", autocomplete: "new-password"}) : null;
   const msg = h("div", {class: "note err", style: "display:none;margin:0 0 10px"}), btn = h("button", {class: "primary", type: "submit"}, setup ? "Create administrator" : "Sign in");
   const ov = h("div", {class: "login-bg"}, h("form", {class: "login", onsubmit: async (e) => {
