@@ -891,7 +891,7 @@ async function quitServer() {
   try { running = !!(await api("GET", "/api/jobs")).current; } catch {}
   const stop = async (force) => {
     try { await api("POST", "/api/server/stop", {force}); }
-    catch (e) { toast(/not found/i.test(e.message) ? "This copy of SMW was started before the Quit button existed - stop it once with Stop-SMW.bat (or Ctrl+C in its window), then start it again." : e.message); return true; }
+    catch (e) { toast(/not found/i.test(e.message) ? "This copy of SMW was started before the Quit button existed - close it once (Ctrl+C in its window, or end the python process in Task Manager), then start it again from SMW.exe." : e.message); return true; }
     document.body.replaceChildren(h("div", {style: "min-height:100vh;display:grid;place-items:center;text-align:center;font-family:system-ui;color:#94a3c0;background:#0a1020"},
       h("div", {}, h("img", {src: "/logo-mark.svg", width: 56, alt: ""}), h("h2", {style: "color:#e8eefb;margin:14px 0 4px"}, "SMW has stopped"),
         h("p", {}, "You can close this tab. Start it again from the SMW shortcut."))));
