@@ -505,6 +505,18 @@ class App(ToolsMixin):
         except ConfigError as exc:
             raise ApiError(str(exc), 409) from None
 
+    def stop_server(self, body: dict) -> dict:
+        """Shut the whole tool down (administrators only). Refuses while a job is running unless forced."""
+        self.require_admin()
+        running = self.jobs.current()
+        if running is not None and not body.get("force"):
+            raise ApiError("A job is still running. Cancel it first, or stop anyway.", 409)
+        self.auth.audit(authmod.current_name(), "server_stopped", "from the UI")
+        httpd = getattr(self, "httpd", None)
+        if httpd is not None:
+            threading.Timer(0.6, httpd.shutdown).start()      # after this response has been sent
+        return {"ok": True}
+
     def cancel_job(self, job_id: str) -> dict:
         try:
             return self.jobs.cancel(job_id, authmod.current_name()).snapshot()
@@ -662,6 +674,7 @@ def build_routes(app: App) -> list[Route]:
         R("POST", r"/api/draft", lambda m, q, b: app.draft(b)),
         R("POST", r"/api/mapping/render", lambda m, q, b: {"text": render_yaml(b.get("mapping") or {})}),
         R("POST", r"/api/mapping/parse", lambda m, q, b: _parse_text(b)),
+        R("POST", r"/api/server/stop", lambda m, q, b: app.stop_server(b)),
         R("POST", r"/api/jobs", lambda m, q, b: app.start_job(b)),
         R("POST", r"/api/jobs/([a-f0-9]+)/cancel", lambda m, q, b: app.cancel_job(m[0])),
         R("GET", r"/api/jobs/([a-f0-9]+)", lambda m, q, b: app.get_job(m[0], int((q.get("from") or ["0"])[0]))),
@@ -891,6 +904,7 @@ def create_server(settings_path: str, host: str = "127.0.0.1", port: int = 8765)
     load_plugins(app.settings())
     server = ThreadingHTTPServer((host, port), make_handler(app, port))
     server.app = app  # type: ignore[attr-defined]
+    app.httpd = server
     return server
 
 

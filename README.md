@@ -12,7 +12,7 @@ pip install -r requirements.txt
 python -m sigcom serve          # opens http://localhost:8765
 ```
 
-On Windows, double-click **SMW.vbs** (or the Desktop shortcut made by `Create-Desktop-Shortcut.ps1`) to run it with no terminal window; it opens the browser, and a second click just reopens the page. `Stop-SMW.bat` stops it; messages go to `output/smw-server.log`.
+On Windows, double-click **SMW.vbs** (or the Desktop shortcut made by `Create-Desktop-Shortcut.ps1`) to run it with no terminal window; it opens the browser, and a second click just reopens the page. Administrators can stop it from the **⏻ Quit** button in the top bar (or the account menu); `Stop-SMW.bat` does the same from outside the browser; messages go to `output/smw-server.log`.
 
 ## Deploying
 
