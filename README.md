@@ -262,6 +262,8 @@ and an interrupted run keeps everything it finished (`--resume` skips those rows
 
 | Setting | Default | Effect |
 |---|---|---|
+| `workers` | `1` | Batches sent to the target at the same time (1-32). Results, resume data and stop rules still apply in order; keep it within what the target's API limits allow |
+| `max_requests_per_sec` | `0` (off) | Cap on API calls per second to one target, shared by all workers (a smooth rate, so the target's 429 throttling is rarely hit) |
 | `max_error_percent` | `0` (off) | Stop the load when more than this % of rows sent were rejected (checked once `error_check_min_rows`, default 100, rows were sent) |
 | `max_errors` | `0` (off) | Stop after this many rejected rows |
 | `max_consecutive_failed_batches` | `3` | Stop after this many batches in a row that failed completely |

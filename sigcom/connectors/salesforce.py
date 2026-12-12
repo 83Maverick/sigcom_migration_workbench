@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import random
 import re
+import threading
 import time
 from typing import Any, Iterator, Optional
 
@@ -99,6 +100,7 @@ class SalesforceConnector(SourceConnector, TargetConnector):
         TargetConnector.__init__(self, name, config)
         self.http = requests.Session()
         self._token: Optional[str] = None
+        self._auth_lock = threading.RLock()   # parallel batches share one session; re-login once, not per thread
         self._instance: Optional[str] = None
 
     def check_config(self) -> None:
@@ -163,13 +165,16 @@ class SalesforceConnector(SourceConnector, TargetConnector):
 
     def _request(self, method: str, path: str, *, idempotent: bool = True, **kwargs) -> Any:
         if not self._token:
-            self.authenticate()
+            with self._auth_lock:
+                if not self._token:
+                    self.authenticate()
         url = path if path.startswith("http") else f"{self._instance}/services/data/{self.get('api_version')}{path}"
         retries, reauthed = int(self.get("max_retries", 5)), False
         last: Any = None
         for attempt in range(1, retries + 1):
+            token = self._token
             try:
-                resp = self.http.request(method, url, headers={"Authorization": f"Bearer {self._token}",
+                resp = self.http.request(method, url, headers={"Authorization": f"Bearer {token}",
                                          "Accept": "application/json"},
                                          timeout=int(self.get("timeout_seconds", 120)), **kwargs)
             except requests.RequestException as exc:
@@ -180,8 +185,11 @@ class SalesforceConnector(SourceConnector, TargetConnector):
                 continue
             self.calls_made += 1
             if resp.status_code == 401 and not reauthed and not self.get("access_token"):
-                reauthed, self._token = True, None
-                self.authenticate()
+                reauthed = True
+                with self._auth_lock:
+                    if self._token == token:     # another thread may already have logged in again
+                        self._token = None
+                        self.authenticate()
                 continue
             if resp.status_code in RETRYABLE and (idempotent or resp.status_code == 429):
                 last = f"HTTP {resp.status_code}"

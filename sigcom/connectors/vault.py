@@ -19,6 +19,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
@@ -148,6 +149,7 @@ class VaultConnector(SourceConnector, TargetConnector):
         self.session_id: Optional[str] = None
         self._auth_ready = False
         self._token_rejected = False
+        self._auth_lock = threading.RLock()   # parallel batches share one session; re-login once, not per thread
 
     def check_config(self) -> None:
         if not self.config.get("dns"):
@@ -239,6 +241,7 @@ class VaultConnector(SourceConnector, TargetConnector):
         extra_headers = kwargs.pop("headers", None)
         last_error: Any = None
         for attempt in range(1, self.s.max_retries + 1):
+            sid = self.session_id
             try:
                 resp = self.http.request(method, f"{self.s.base_url}{path}",
                                          headers=self._headers(extra_headers),
@@ -271,15 +274,18 @@ class VaultConnector(SourceConnector, TargetConnector):
                         if self.s.username and self.s.password:
                             log.warning("API access token rejected or expired - "
                                         "falling back to username/password login")
-                            self._auth_ready = False
-                            self.authenticate()
+                            with self._auth_lock:
+                                self._auth_ready = False
+                                self.authenticate()
                             continue
                         raise ConnectorError(
                             "Vault API access token was rejected or has expired; generate "
                             "a new token in Vault (user profile > API tokens) and update .env",
                             body.get("errors"), resp.status_code)
-                    log.info("Vault session expired - re-authenticating")
-                    self.authenticate()
+                    with self._auth_lock:
+                        if self.session_id == sid:       # another thread may already have logged in again
+                            log.info("Vault session expired - re-authenticating")
+                            self.authenticate()
                     continue
                 if types & THROTTLE_ERRORS:
                     last_error = format_errors(body.get("errors"))

@@ -18,6 +18,7 @@ from .hub import ConnectionHub, load_plugins
 from .ids import normalize_key
 from .loader import BatchLoader, LoadAborted, LoadCancelled
 from .loader_export import export_loader_files
+from .ratelimit import RateLimiter
 from .reporting import CsvSink, ObjectStats, format_summary, write_summary
 from .reports import export_target_errors, export_target_success
 from .transformer import RecordTransformer, passes_filters
@@ -69,6 +70,7 @@ class MigrationPipeline:
         self._owns_hub = hub is None
         self.hub = hub or ConnectionHub(settings, target_override=client)
         self._targets: dict[str, TargetConnector] = {}   # mapping name -> target (live runs)
+        self._limiters: dict[int, RateLimiter] = {}      # one per target, shared by every mapping loading into it
 
         if dry_run:
             self.xref = XrefStore.in_memory_copy(self.run.xref_db)
@@ -131,7 +133,13 @@ class MigrationPipeline:
             record_xref=record_xref,
             max_error_percent=self.run.max_error_percent, max_errors=self.run.max_errors,
             error_check_min_rows=self.run.error_check_min_rows, retry_attempts=self.run.retry_attempts,
+            workers=self.run.workers, limiter=self._limiter(target),
             progress=self._on_progress, cancelled=self.cancelled)
+
+    def _limiter(self, target: TargetConnector) -> Optional[RateLimiter]:
+        if not self.run.max_requests_per_sec:
+            return None
+        return self._limiters.setdefault(id(target), RateLimiter(self.run.max_requests_per_sec))
 
     def _on_progress(self, info: dict) -> None:
         """Checkpoint for monitoring: output/<run>/progress.json is replaced atomically after every batch."""
@@ -203,11 +211,12 @@ class MigrationPipeline:
                     dry_run_ids.append((source_id, f"DRYRUN-{source_id}"))
             if loader:
                 loader.flush()
+                loader.drain()   # wait for batches still in flight
         finally:
             stats.lookups_blanked += transformer.lookup_nulled
             if loader:
+                loader.close()  # records anything still in flight and finishes the raw responses file
                 stats.loaded, stats.load_failed = loader.succeeded, loader.failed
-                loader.close()  # persists the target's raw responses
             rejected.close()
             transformed.close()
 
@@ -261,12 +270,13 @@ class MigrationPipeline:
                     stats.deferred_updated += 1
             if loader:
                 loader.flush()
+                loader.drain()
         finally:
             stats.lookups_blanked += transformer.lookup_nulled
             if loader:
+                loader.close()
                 stats.deferred_updated += loader.succeeded
                 stats.deferred_failed += loader.failed
-                loader.close()  # persists the target's raw responses
             rejected.close()
             transformed.close()
 

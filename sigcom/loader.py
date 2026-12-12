@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -41,7 +43,8 @@ class BatchLoader:
                  max_error_percent: float = 0.0, max_errors: int = 0, error_check_min_rows: int = 100,
                  retry_attempts: int = 0, retry_wait: float = 2.0,
                  progress: Optional[Callable[[dict], None]] = None,
-                 cancelled: Optional[Callable[[], bool]] = None):
+                 cancelled: Optional[Callable[[], bool]] = None,
+                 workers: int = 1, limiter=None):
         self.client = client
         self.xref = xref
         self.object_name = object_name
@@ -59,6 +62,10 @@ class BatchLoader:
         self.retry_wait = retry_wait
         self.progress = progress
         self.cancelled = cancelled
+        self.workers = max(1, int(workers))
+        self.limiter = limiter
+        self._pool: Optional[ThreadPoolExecutor] = None
+        self._pending: deque = deque()      # (batch_no, batch, future), oldest first
         # results_path may be the legacy ``.json`` name; rows are spooled to the ``.jsonl`` beside it
         self.results_path = Path(results_path).with_suffix(".jsonl")
         self.record_xref = record_xref
@@ -66,9 +73,9 @@ class BatchLoader:
         self._batch_bytes = 0
         self._consecutive_failed = 0
         self._closed = False
+        self._batch_ok = 0
         self._fh = None
         self._started = time.time()
-        self._budget = 0
         self.batches_sent = 0
         self.succeeded = 0
         self.failed = 0
@@ -88,7 +95,7 @@ class BatchLoader:
         return [{"responseStatus": "FAILURE",
                  "errors": exc.errors or [{"type": "API_ERROR", "message": str(exc)}]} for _ in items]
 
-    def _send(self, items: list[tuple[int, str, dict]]) -> list[dict]:
+    def _send(self, items: list[tuple[int, str, dict]], budget: list[int]) -> list[dict]:
         """Write one batch. A whole-request failure is retried (idempotent operations only, because a
         retried create could duplicate records) and, when the target rejected the request, split in
         half so one bad row cannot take its neighbours down with it."""
@@ -97,6 +104,8 @@ class BatchLoader:
         attempt = 0
         while True:
             try:
+                if self.limiter:
+                    self.limiter.acquire()
                 return self.client.write_records(self.target_object, records, self.operation, self.id_param)
             except ConnectorError as exc:
                 status = getattr(exc, "status", None)
@@ -108,13 +117,13 @@ class BatchLoader:
                                 attempt, self.retry_attempts, wait)
                     time.sleep(wait)
                     continue
-                if len(items) > 1 and (idempotent or rejected) and self._budget > 0:
-                    self._budget -= 1
+                if len(items) > 1 and (idempotent or rejected) and budget[0] > 0:
+                    budget[0] -= 1
                     mid = len(items) // 2
                     log.warning("[%s] batch of %d failed (%s) - splitting to isolate the bad rows",
                                 self.object_name, len(items), exc)
-                    return self._send(items[:mid]) + self._send(items[mid:])
-                log.error("[%s] batch %d failed: %s", self.object_name, self.batches_sent, exc)
+                    return self._send(items[:mid], budget) + self._send(items[mid:], budget)
+                log.error("[%s] batch failed: %s", self.object_name, exc)
                 return self._fail(items, exc)
 
     def flush(self) -> None:
@@ -124,9 +133,33 @@ class BatchLoader:
             raise LoadCancelled(f"[{self.object_name}] cancelled by user")
         batch, self._batch, self._batch_bytes = self._batch, [], 0
         self.batches_sent += 1
-        self._budget = self.BISECT_BUDGET
-        results = self._send(batch)
+        if self.workers <= 1:
+            self._record(self.batches_sent, batch, self._send(batch, [self.BISECT_BUDGET]))
+            self._check()
+            return
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(self.workers, thread_name_prefix=f"load-{self.object_name}")
+        self._pending.append((self.batches_sent, batch,
+                              self._pool.submit(self._send, batch, [self.BISECT_BUDGET])))
+        while self._pending and (len(self._pending) >= self.workers * 2 or self._pending[0][2].done()):
+            self._reap()
 
+    def _reap(self) -> None:
+        """Record the oldest in-flight batch (waiting for it if needed) and apply the stop rules."""
+        no, batch, fut = self._pending.popleft()
+        self._record(no, batch, fut.result())
+        try:
+            self._check()
+        except LoadAborted:
+            self.close()      # let batches already in flight finish and be recorded, then stop
+            raise
+
+    def drain(self) -> None:
+        """Wait for every in-flight batch; raises LoadAborted like a sequential load would."""
+        while self._pending:
+            self._reap()
+
+    def _record(self, no: int, batch: list, results: list[dict]) -> None:
         pairs: list[tuple[str, str]] = []
         batch_ok = 0
         lines: list[str] = []
@@ -156,13 +189,17 @@ class BatchLoader:
         elapsed = max(time.time() - self._started, 0.001)
         rate = sent / elapsed
         log.info("[%s] batch %d: %d ok, %d failed (running total %d ok / %d failed, %.0f rows/s)",
-                 self.object_name, self.batches_sent, batch_ok, len(batch) - batch_ok,
+                 self.object_name, no, batch_ok, len(batch) - batch_ok,
                  self.succeeded, self.failed, rate)
         if self.progress:
             self.progress({"object": self.object_name, "batches": self.batches_sent, "sent": sent,
                            "ok": self.succeeded, "failed": self.failed, "rows_per_sec": round(rate, 1),
                            "elapsed_sec": round(elapsed, 1)})
+        self._batch_ok = batch_ok
 
+    def _check(self) -> None:
+        sent = self.succeeded + self.failed
+        batch_ok = self._batch_ok
         self._consecutive_failed = self._consecutive_failed + 1 if batch_ok == 0 else 0
         if self.max_failed and self._consecutive_failed >= self.max_failed:
             raise LoadAborted(f"[{self.object_name}] {self._consecutive_failed} consecutive batches "
@@ -189,6 +226,17 @@ class BatchLoader:
         if self._closed:
             return
         self._closed = True
+        while self._pending:     # batches already sent still count: record them, ignore the stop rules
+            no, batch, fut = self._pending.popleft()
+            if fut.cancel():     # never started (we are stopping): not sent, so not recorded - --resume redoes it
+                continue
+            try:
+                self._record(no, batch, fut.result())
+            except Exception as exc:
+                log.error("[%s] could not record an in-flight batch: %s", self.object_name, exc)
+        if self._pool:
+            self._pool.shutdown(wait=True)
+            self._pool = None
         if self._fh:
             self._fh.close()
             self._fh = None
