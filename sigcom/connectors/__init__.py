@@ -39,8 +39,9 @@ def build_connector(name: str, type_: str, config: dict) -> Connector:
 def connector_catalog() -> list[dict]:
     """Serialisable description of every connector type (for the UI)."""
     return [{"type": c.type, "label": c.label, "description": c.description,
-             "kinds": list(c.kinds), "params": c.params}
+             "kinds": list(c.kinds), "params": c.params,
+             "category": getattr(c, "category", "other"), "hidden": bool(getattr(c, "hidden", False))}
             for c in sorted(CONNECTOR_TYPES.values(), key=lambda c: c.label)]
 
 
-from . import cloud_storage, csv_files, rest, salesforce, sftp, sql, vault  # noqa: E402,F401  (register built-ins)
+from . import cloud_storage, csv_files, flat_file, rest, salesforce, sftp, sql, vault  # noqa: E402,F401  (register built-ins)

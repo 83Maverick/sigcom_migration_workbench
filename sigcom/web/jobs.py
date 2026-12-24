@@ -200,17 +200,15 @@ class JobManager:
                 raise ConfigError(f"'{src.name}' ({src.type}) cannot be used as a source")
             if not x.get("source_object"):
                 raise ConfigError("choose the object (table, file or query) to extract")
+            from ..staging import open_extract_reader
             cols = x.get("columns") or None
-            if cols and "columns" in inspect.signature(src.open).parameters:
-                reader = src.open(str(x["source_object"]), columns=list(cols))   # e.g. Salesforce: query only these
-            else:
-                reader = src.open(str(x["source_object"]))
+            reader, left = open_extract_reader(src, str(x["source_object"]), cols, x.get("filters"))
             job.result = {"extract": extract_to_table(
                 reader, hub.get(str(x.get("target_connection") or "")), str(x.get("table") or ""),
                 columns=cols, mode=str(x.get("mode") or "replace"),
                 limit=int(x["limit"]) if x.get("limit") else None,
                 since_column=str(x.get("since_column") or "").strip() or None,
-                since=str(x.get("since") or "").strip() or None)}
+                since=str(x.get("since") or "").strip() or None, filters=left)}
         finally:
             hub.close()
         return 0

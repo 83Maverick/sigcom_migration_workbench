@@ -437,6 +437,40 @@ class App(ToolsMixin):
         finally:
             conn.close()
 
+    def extract_preview(self, body: dict) -> dict:
+        """First rows of what an extract would copy, with the chosen columns, query and filters applied, so a
+        custom query or a filter can be checked before anything is written."""
+        from ..staging import open_extract_reader
+        from ..transformer import passes_filters
+        for key in ("source_connection", "source_object"):
+            if not body.get(key):
+                raise ApiError(f"'{key}' is required")
+        limit = max(1, min(int(body.get("limit") or 20), 100))
+        cols = body.get("columns") or None
+        src = self._connector(body["source_connection"])
+        try:
+            if "source" not in src.kinds:
+                raise ApiError("choose a connection that can act as a source")
+            reader, left = open_extract_reader(src, str(body["source_object"]), cols, body.get("filters"))
+            shown = [h for h in reader.headers if not cols or h in cols]
+            rows, scanned = [], 0
+            for _, row, err in reader.rows():
+                scanned += 1
+                if err or (left and not passes_filters(row, left)):
+                    if scanned >= 20000:
+                        break
+                    continue
+                rows.append([row.get(h.lower()) or "" for h in shown])
+                if len(rows) >= limit or scanned >= 20000:
+                    break
+            return {"columns": shown, "rows": rows, "scanned": scanned,
+                    "filtered_in_source": bool(body.get("filters")) and not left,
+                    "note": "Only the first 20,000 rows were searched." if scanned >= 20000 and len(rows) < limit else ""}
+        except (ConnectorError, ConfigError, FileNotFoundError) as exc:
+            raise ApiError(str(exc), 400) from None
+        finally:
+            src.close()
+
     def run_sql(self, name: str, body: dict) -> dict:
         from ..staging import run_sql
         conn = self._connector(name)
@@ -707,6 +741,7 @@ def build_routes(app: App) -> list[Route]:
         R("GET", r"/api/connections/([^/]+)/secret/([^/]+)", lambda m, q, b: (app.require_admin(), app.reveal_secret(m[0], m[1]))[1]),
         R("POST", r"/api/fieldmap", lambda m, q, b: app.field_map(b)),
         R("POST", r"/api/lov", lambda m, q, b: app.lov(b)),
+        R("POST", r"/api/extract/preview", lambda m, q, b: app.extract_preview(b)),
         R("POST", r"/api/transform/preview", lambda m, q, b: app.preview_transform(b)),
         R("GET", r"/api/transformations", lambda m, q, b: app.list_setups()),
         R("GET", r"/api/transformations/([^/]+)", lambda m, q, b: app.get_setup(m[0])),

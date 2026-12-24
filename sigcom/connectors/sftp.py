@@ -24,7 +24,8 @@ MANIFEST_EXT = (".csv", ".tsv", ".txt")
 @register_connector
 class SftpConnector(SourceConnector):
     type = "sftp"
-    label = "SFTP / file server"
+    label = "SFTP / File Server"
+    category = "files"
     description = "Files on an SFTP server: CSV manifests and the documents to load. Needs: pip install paramiko"
     kinds = ("source",)
     params = [
@@ -32,10 +33,10 @@ class SftpConnector(SourceConnector):
         param("port", "Port", "number", default=22),
         param("username", "Username", required=True),
         param("password", "Password", "password", help="Or use a private key below"),
-        param("private_key_path", "Private key file", help="Path to an OpenSSH/PEM key on this machine (optional)"),
+        param("private_key_path", "Private Key File", help="Path to an OpenSSH/PEM key on this machine (optional)"),
         param("folder", "Folder", default="/", help="Base folder; every path is relative to it"),
-        param("delimiter", "CSV delimiter", default=","),
-        param("encoding", "CSV encoding", default="utf-8-sig"),
+        param("delimiter", "CSV Delimiter", default=","),
+        param("encoding", "CSV Encoding", default="utf-8-sig"),
     ]
 
     def __init__(self, name: str, config: dict):

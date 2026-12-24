@@ -22,7 +22,7 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for requirements, configuration
 
 | Connector | Source | Target | Notes |
 |---|:-:|:-:|---|
-| **CSV files** | yes | yes | Folder of CSVs (exports, spreadsheets). Target mode writes CSV files and supports upsert/update in place. |
+| **Files (CSV, TXT, fixed-width)** | yes | yes | Folder of CSV, TSV, pipe / semicolon delimited or fixed-width files (optionally `.gz`). Target mode writes CSV files and supports upsert/update in place. Replaces the older *CSV files* type, which still works for saved connections. |
 | **SQL database** | yes | yes | Anything SQLAlchemy supports: PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, SQLite. Source = table, view or any `SELECT`. Target = insert / upsert / update into an existing table (or auto-create). |
 | **Salesforce** | yes | yes | REST API. Source reads an sObject or any SOQL query (relationship columns such as `RecordType.Name` work). Target uses sObject Collections (200/call) for create, update and external-ID upsert. Auth: access token, or OAuth client credentials / password flow. Tick **Load with Bulk API 2.0** on the connection for large loads: each batch (default 10,000 rows) becomes one asynchronous bulk job. |
 | **Veeva Vault** | yes | yes | Source reads an object or any VQL `SELECT` (paged). Target: bulk object create / upsert (`idParam`) / update in 500-record batches, Record Migration Mode, No-Triggers, API access token or username/password, burst-limit throttling, metadata + picklist validation. |
@@ -54,6 +54,16 @@ Database drivers are separate installs: `psycopg2-binary` (PostgreSQL), `pymysql
 | Data quality | Filters, duplicate-key detection, case-insensitive headers (Salesforce sources also get 15 -> 18-char ID normalisation) |
 | Audit | Per run: transformed / rejected CSVs, JSON summary, log, row-count reconciliation, ID cross-reference export, load-ready CSVs, and **target-generated** success + error reports (read back from the target, never rebuilt from the local payload) |
 | Safety | `validate --remote` checks fields, editability, uniqueness and picklist values against the target's metadata; dry runs never write to the target or the real xref; live runs need explicit confirmation |
+
+## Extraction filters, files, Vault file staging
+
+- **Row and column filters on Extract.** Pick columns and add row filters (equals, in, contains, starts/ends with, >, <, blank...). For SQL sources, text-column filters and the column list are pushed into the source `SELECT`, so unneeded data is never read; other filters are applied while streaming. **Preview rows** shows a sample before anything is written.
+- **Custom query.** SQL, Snowflake, Databricks, Salesforce (SOQL) and Vault (VQL) sources accept a query instead of an object. Trailing `;` is tolerated; multiple statements are refused.
+- **Files.** One *Files (CSV, TXT, fixed-width)* connection type (`flatfile`) reads CSV, TSV, TXT, pipe/semicolon/custom delimited and fixed-width files (optionally `.gz`) from a folder, with delimiter auto-detection, header/skip-row/comment options and encoding choice, and writes result files as CSV.
+- **Veeva Vault loads go through the file staging server.** By default (`load_method: file_staging`) each batch is uploaded as a CSV to the Vault File Staging Server (`staging_folder`, default `/smw/<object>/`) and a Vault Loader job loads it from there, with Record Migration Mode / no-triggers passed to the Loader. The files stay on the staging server as an audit trail unless `keep_staged_files` is off. `load_method: direct_api` sends records straight to the object API instead.
+- **Grouped connection types.** The *Add connection* picker and the Connections page are grouped into business applications, databases & warehouses, files & cloud storage, and APIs.
+- **API burst limits.** Vault calls share one pause when the burst budget runs low, honour `Retry-After` on 429, and can be capped with `max_calls_per_sec`. Object metadata is cached and success-report read-back is batched (100 ids per query).
+- **LOV transforms** (`picklist`, `value_map`, `multi_picklist`) prepare their lookup tables once per chain instead of per row, with identical output.
 
 ## The web UI
 
@@ -285,8 +295,10 @@ Salesforce does not return bulk results in submission order, so each result is m
 echoes. A blank value leaves a field unchanged and a null is sent as `#N/A`. Combine with `workers` to run
 several jobs at once (mind Salesforce's concurrent-job limits).
 
-**Veeva Vault Loader.** With `bulk: true` on the Vault connection, every batch is one Vault Loader job (stage the
-CSV in file staging, start the load, poll the job, read the success and failure logs). Rows per job:
+**Veeva Vault file staging + Loader.** With `load_method: file_staging` (the default; older connections with
+`bulk: true` mean the same), every batch is uploaded to the Vault File Staging Server and loaded from there by
+one Vault Loader job (upload, start the load, poll the job, read the success and failure logs). Batches over
+the 50 MB one-shot upload limit are split into several files. Rows per job:
 `bulk_batch_size` (default 10,000). Results are paired to rows by the log's row number when it has one, and
 by order only when one of the two logs is empty; anything that cannot be matched is reported as a failed row
 rather than guessed. This path has been tested against a simulated Vault only - run a small load in a sandbox

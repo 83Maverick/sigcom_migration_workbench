@@ -4,19 +4,20 @@ Install the driver for your database (for example ``pip install psycopg2-binary`
 ``pymysql`` for MySQL, ``pyodbc`` for SQL Server, ``oracledb`` for Oracle). SQLite needs nothing.
 
 Source: ``source_object`` is a table/view name or a full ``SELECT`` statement.
-Target: records are inserted/updated into an existing table (or auto-created when
-``create_tables`` is on). The target record id is the table's primary key value.
+Target: records are inserted/updated into a table. A table that does not exist yet is created on the first
+create / upsert load (text columns, an ``id`` primary key). The target record id is the table's primary key value (read from the table itself).
 """
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import decimal
 import re
 from typing import Any, Iterator, Optional
 
 from ..errors import ConnectorError
 from . import register_connector
-from .base import SourceConnector, SourceReader, TargetConnector, as_bool, failure, param
+from .base import SourceConnector, SourceReader, TargetConnector, failure, param
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 _QUERY = re.compile(r"^\s*(select|with)\b", re.I)
@@ -50,51 +51,154 @@ def _to_text(value: Any) -> Optional[str]:
     return str(value)
 
 
+log = logging.getLogger(__name__)
+
 _PARAMS = [
     param("url", "Database URL", "password", required=True,
           help="SQLAlchemy URL, e.g. postgresql+psycopg2://user:pass@host:5432/db  or  sqlite:///./data.db"),
     param("schema", "Schema", help="Optional default schema"),
-    param("id_column", "Primary key column", default="id",
-          help="Target only: column that identifies a record (returned as the target id)"),
-    param("create_tables", "Create missing tables", "bool", default=False,
-          help="Target only: create the table (TEXT columns) when it does not exist"),
 ]
 
 
+_LITERALS = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/", re.S)
+
+
+def clean_query(text: str) -> str:
+    """A pasted query as one statement: trailing ';' removed, several statements refused (a source query only reads)."""
+    statement = text.strip()
+    while statement.endswith(";"):
+        statement = statement[:-1].rstrip()
+    if ";" in _LITERALS.sub(" ", statement):
+        raise ConnectorError("Use one SELECT statement - several statements separated by ';' are not allowed in an extract query")
+    return statement
+
+
 class SqlReader(SourceReader):
+    """Rows of a table, view or SELECT. Chosen columns and row filters are pushed into the query that reads
+    the source (``SELECT cols FROM (<your query>) WHERE ...``), so unwanted data never leaves the database."""
+
     def __init__(self, engine, statement: str, label: str, normalize_ids: bool):
         self.engine, self.statement, self.label = engine, statement, label
         self.normalize_ids = normalize_ids
         self.params: dict = {}
+        self._since_column: Optional[str] = None
+        self._select: Optional[list[str]] = None        # real column names to read (None = all)
+        self._where: list[str] = []                     # extra WHERE conditions, with named binds
+        self._text_cols: Optional[set[str]] = None
         with engine.connect() as conn:
             probe = conn.execute(_text(f"SELECT * FROM ({statement}) AS _sigcom_probe WHERE 1 = 0"))
             self.headers = [str(c) for c in probe.keys()]
+        self.all_headers = list(self.headers)
+
+    def _quote(self, name: str) -> str:
+        return self.engine.dialect.identifier_preparer.quote(name)
+
+    def _real(self, column: str) -> Optional[str]:
+        return next((h for h in self.all_headers if h.lower() == column.lower()), None)
 
     def filter_since(self, column: str, since: str) -> bool:
-        real = next((h for h in self.headers if h.lower() == column.lower()), None)
+        real = self._real(column)
         if real is None:
             return False
-        quote = self.engine.dialect.identifier_preparer.quote
-        self._since_column, self.params = quote(real), {"since": since}
+        self._since_column, self.params["since"] = self._quote(real), since
         return True
+
+    def restrict_columns(self, columns: list[str]) -> bool:
+        """Read only these columns from the database."""
+        wanted = {c.lower() for c in columns}
+        keep = [h for h in self.all_headers if h.lower() in wanted]
+        if not keep:
+            return False
+        self._select, self.headers = keep, keep
+        return True
+
+    def _text_columns(self) -> set[str]:
+        """Columns whose values come back as text (looked at on the first row). Only those are filtered in SQL:
+        for numbers and dates the database and Python would write the same value differently ('1.50' vs '1.5')."""
+        if self._text_cols is None:
+            found: set[str] = set()
+            with self.engine.connect().execution_options(stream_results=True) as conn:
+                result = conn.execute(_text(self.statement))
+                names = [str(k) for k in result.keys()]
+                first = result.fetchone()
+                result.close()
+            for n, v in zip(names, first or [None] * len(names)):
+                if v is None or isinstance(v, str):
+                    found.add(n.lower())
+            self._text_cols = found
+        return self._text_cols
+
+    def apply_filters(self, filters: list[dict]) -> list[dict]:
+        """Push what can be pushed into the query; return the filters the caller still has to apply while reading."""
+        sa = _sa()
+        left = []
+        for i, flt in enumerate(filters):
+            real = self._real(str(flt.get("field", "")))
+            op = flt.get("op", "equals")
+            raw = flt.get("values", [flt["value"]] if "value" in flt else [])
+            vals = [str(x).strip().lower() for x in raw]
+            if real is None or real.lower() not in self._text_columns() or op not in _SQL_OPS or (not vals and op not in ("is_blank", "not_blank")):
+                left.append(flt)
+                continue
+            cast = str(sa.cast(sa.literal_column(self._quote(real)), sa.String(4000)).compile(dialect=self.engine.dialect))
+            expr = f"COALESCE(LOWER(TRIM({cast})), '')"
+            names = []
+            for j, v in enumerate(vals):
+                key = f"f{i}_{j}"
+                names.append(f":{key}")
+                self.params[key] = (_like(v, op) if op in _LIKE_OPS else v)
+            if op in ("equals", "in"):
+                cond = f"{expr} IN ({', '.join(names)})"
+            elif op in ("not_equals", "not_in"):
+                cond = f"{expr} NOT IN ({', '.join(names)})"
+            elif op == "is_blank":
+                cond = f"{expr} = ''"
+            elif op == "not_blank":
+                cond = f"{expr} <> ''"
+            elif op in ("contains", "starts_with", "ends_with"):
+                cond = "(" + " OR ".join(f"{expr} LIKE {n} ESCAPE '\\'" for n in names) + ")"
+            else:   # not_contains
+                cond = "(" + " AND ".join(f"{expr} NOT LIKE {n} ESCAPE '\\'" for n in names) + ")"
+            self._where.append(cond)
+        return left
+
+    def _query(self):
+        """(statement, binds). The user's own SQL has its ':' escaped; only our parameters are real binds."""
+        sa = _sa()
+        if not (self.params or self._select or self._where):
+            return _text(self.statement), {}
+        cols = ", ".join(self._quote(c) for c in self._select) if self._select else "*"
+        where = list(self._where)
+        if self._since_column:
+            where.append(f"{self._since_column} > :since")
+        sql = f"SELECT {cols} FROM ({self.statement.replace(':', chr(92) + ':')}) AS _sigcom_src"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return sa.text(sql), dict(self.params)
 
     def rows(self) -> Iterator[tuple[int, dict, Optional[str]]]:
         with self.engine.connect().execution_options(stream_results=True) as conn:
-            if self.params:   # the user's SQL is escaped by _text(); only our own :since is a real bind parameter
-                stmt = _sa().text(f"SELECT * FROM ({self.statement.replace(':', chr(92) + ':')}) AS _sigcom_since "
-                                  f"WHERE {self._since_column} > :since")
-                result = conn.execute(stmt, self.params)
-            else:
-                result = conn.execute(_text(self.statement))
+            stmt, binds = self._query()
+            result = conn.execute(stmt, binds) if binds else conn.execute(stmt)
             keys = [str(k).lower() for k in result.keys()]
             for row_no, values in enumerate(result, start=1):
                 yield row_no, {k: _to_text(v) for k, v in zip(keys, values)}, None
 
 
+_SQL_OPS = {"equals", "in", "not_equals", "not_in", "is_blank", "not_blank", "contains", "not_contains", "starts_with", "ends_with"}
+_LIKE_OPS = {"contains", "not_contains", "starts_with", "ends_with"}
+
+
+def _like(value: str, op: str) -> str:
+    esc = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return {"contains": f"%{esc}%", "not_contains": f"%{esc}%", "starts_with": f"{esc}%", "ends_with": f"%{esc}"}[op]
+
+
 @register_connector
 class SqlConnector(SourceConnector, TargetConnector):
     type = "sql"
-    label = "SQL database"
+    label = "SQL Database"
+    category = "databases"
     description = "Any SQLAlchemy database: PostgreSQL, MySQL, SQL Server, Oracle, SQLite ..."
     kinds = ("source", "target")
     params = _PARAMS
@@ -176,9 +280,9 @@ class SqlConnector(SourceConnector, TargetConnector):
 
     # ------------------------------------------------------------------ source
     def open(self, object_name: str) -> SqlReader:
-        statement = object_name if _QUERY.match(object_name) else f"SELECT * FROM {self._qualified(object_name)}"
-        label = "query" if statement is object_name else object_name
-        return SqlReader(self.engine, statement, label, False)
+        is_query = bool(_QUERY.match(object_name))
+        statement = clean_query(object_name) if is_query else f"SELECT * FROM {self._qualified(object_name)}"
+        return SqlReader(self.engine, statement, "query" if is_query else object_name, False)
 
     # ------------------------------------------------------------------ metadata
     def _columns(self, object_name: str) -> list[dict]:
@@ -207,12 +311,28 @@ class SqlConnector(SourceConnector, TargetConnector):
         if _QUERY.match(object_name):
             return [{"name": h, "type": "text", "required": False, "label": ""}
                     for h in self.open(object_name).headers]
+        if object_name not in self.list_objects():
+            return []                  # a new table: created by the first load, so no fields to check against yet
         return [{k: f[k] for k in ("name", "type", "required", "label")} for f in self._columns(object_name)]
 
     def get_object_metadata(self, object_name: str) -> dict:
+        if object_name not in self.list_objects():
+            return {"fields": []}
         return {"fields": self._columns(object_name)}
 
     # ------------------------------------------------------------------ target
+    def _id_col(self, table=None) -> str:
+        """Column that identifies a record in a target table. Read from the table's own primary key, so
+        nobody has to type it in; an ``id_column`` left in an older saved connection still wins."""
+        explicit = self.get("id_column")
+        if explicit:
+            return str(explicit)
+        if table is not None:
+            pk = [c.name for c in table.primary_key.columns]
+            if len(pk) == 1:
+                return pk[0]
+        return "id"
+
     def _table(self, object_name: str, sample: Optional[dict] = None):
         sa = _sa()
         if object_name in self._tables:
@@ -221,14 +341,16 @@ class SqlConnector(SourceConnector, TargetConnector):
             raise ConnectorError(f"Invalid table name '{object_name}'")
         meta = sa.MetaData()
         if object_name not in self.list_objects():
-            if not (as_bool(self.get("create_tables", False)) and sample):
-                raise ConnectorError(f"Table '{object_name}' does not exist in {self.name} "
-                                     f"(enable 'Create missing tables' to create it)")
-            id_col = str(self.get("id_column", "id"))
+            if not sample:
+                raise ConnectorError(f"Table '{object_name}' does not exist in {self.name}. It is created "
+                                     f"automatically by a 'create' or 'upsert' load")
+            id_col = self._id_col()
             columns = [sa.Column(id_col, sa.String(64), primary_key=True)] + [
                 sa.Column(k, sa.Text) for k in sample if k != id_col and _IDENT.match(k)]
             sa.Table(object_name, meta, *columns, schema=self.schema)
             meta.create_all(self.engine)
+            log.info("Created table %s in %s (it did not exist): %d text columns, primary key %s",
+                     object_name, self.name, len(columns), id_col)
         table = sa.Table(object_name, meta, schema=self.schema, autoload_with=self.engine)
         self._tables[object_name] = table
         return table
@@ -236,8 +358,8 @@ class SqlConnector(SourceConnector, TargetConnector):
     def write_records(self, object_name: str, records: list[dict], operation: str,
                       id_param: Optional[str] = None) -> list[dict]:
         sa = _sa()
-        table = self._table(object_name, records[0] if records else None)
-        id_col = str(self.get("id_column", "id"))
+        table = self._table(object_name, records[0] if records and operation != "update" else None)
+        id_col = self._id_col(table)
         known = set(table.c.keys())
         results = []
         for rec in records:
@@ -285,7 +407,7 @@ class SqlConnector(SourceConnector, TargetConnector):
     def get_record(self, object_name: str, record_id: str) -> dict:
         sa = _sa()
         table = self._table(object_name)
-        id_col = str(self.get("id_column", "id"))
+        id_col = self._id_col(table)
         with self.engine.connect() as conn:
             row = conn.execute(sa.select(table).where(table.c[id_col] == record_id)).mappings().first()
         return {k: v for k, v in (row or {}).items()}
@@ -306,20 +428,17 @@ class SnowflakeConnector(SqlConnector):
     type = "snowflake"
     driver_hint = "pip install snowflake-sqlalchemy"
     label = "Snowflake"
+    category = "databases"
     description = "Snowflake tables and views (source, target, staging). Needs: pip install snowflake-sqlalchemy"
     kinds = ("source", "target")
     params = [
-        param("account", "Account identifier", required=True, help="e.g. xy12345.eu-west-1  (orgname-account also works)"),
+        param("account", "Account Identifier", required=True, help="e.g. xy12345.eu-west-1  (orgname-account also works)"),
         param("user", "User", required=True),
         param("password", "Password", "password", required=True),
         param("warehouse", "Warehouse", required=True),
         param("database", "Database", required=True),
         param("schema", "Schema", default="PUBLIC"),
         param("role", "Role", help="Optional"),
-        param("id_column", "Primary key column", default="id",
-              help="Target only: column that identifies a record (returned as the target id)"),
-        param("create_tables", "Create missing tables", "bool", default=False,
-              help="Target only: create the table (TEXT columns) when it does not exist"),
     ]
 
     def _url(self) -> str:
@@ -336,18 +455,15 @@ class DatabricksConnector(SqlConnector):
     type = "databricks"
     driver_hint = "pip install databricks-sql-connector"
     label = "Databricks"
+    category = "databases"
     description = "Databricks SQL warehouse tables (source, target, staging). Needs: pip install databricks-sql-connector"
     kinds = ("source", "target")
     params = [
-        param("host", "Server hostname", required=True, help="e.g. adb-1234567890.12.azuredatabricks.net"),
-        param("http_path", "HTTP path", required=True, help="SQL warehouse > Connection details > HTTP path"),
-        param("token", "Personal access token", "password", required=True),
+        param("host", "Server Hostname", required=True, help="e.g. adb-1234567890.12.azuredatabricks.net"),
+        param("http_path", "HTTP Path", required=True, help="SQL warehouse > Connection details > HTTP path"),
+        param("token", "Personal Access Token", "password", required=True),
         param("catalog", "Catalog", default="main"),
         param("schema", "Schema", default="default"),
-        param("id_column", "Primary key column", default="id",
-              help="Target only: column that identifies a record (returned as the target id)"),
-        param("create_tables", "Create missing tables", "bool", default=False,
-              help="Target only: create the table (TEXT columns) when it does not exist"),
     ]
 
     def _url(self) -> str:

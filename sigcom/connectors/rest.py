@@ -77,6 +77,7 @@ class _RestReader(SourceReader):
 class RestConnector(SourceConnector, TargetConnector):
     type = "rest"
     label = "Generic REST API"
+    category = "apis"
     description = "Any JSON REST API (HubSpot, Dynamics 365, Zoho, Pipedrive ...): configure URL, auth and paging."
     kinds = ("source", "target")
     max_batch_size = 100
@@ -84,30 +85,30 @@ class RestConnector(SourceConnector, TargetConnector):
         param("base_url", "Base URL", required=True, help="e.g. https://api.hubapi.com"),
         param("auth_type", "Authentication", "select", default="bearer",
               options=["none", "bearer", "basic", "header"]),
-        param("token", "Token / API key", "password", help="Bearer token, or the header value for 'header'"),
+        param("token", "Token / API Key", "password", help="Bearer token, or the header value for 'header'"),
         param("username", "Username (basic)"),
         param("password", "Password (basic)", "password"),
-        param("auth_header", "Header name (header auth)", default="X-API-Key"),
-        param("extra_headers", "Extra headers (JSON)", "textarea", help='e.g. {"Accept": "application/json"}'),
-        param("test_path", "Test endpoint", help="GET path used by 'Test connection', e.g. /crm/v3/owners"),
+        param("auth_header", "Header Name (header auth)", default="X-API-Key"),
+        param("extra_headers", "Extra Headers (JSON)", "textarea", help='e.g. {"Accept": "application/json"}'),
+        param("test_path", "Test Endpoint", help="GET path used by 'Test connection', e.g. /crm/v3/owners"),
         param("endpoints", "Objects (one endpoint per line)", "textarea",
               help="Listed in the UI as selectable objects, e.g. /crm/v3/objects/contacts"),
-        param("records_path", "Records path in response", help="Dotted path to the list, blank = whole response; e.g. results"),
+        param("records_path", "Records Path in Response", help="Dotted path to the list, blank = whole response; e.g. results"),
         param("pagination", "Pagination", "select", default="none", options=["none", "next_url", "page", "offset"]),
-        param("next_path", "Next-page URL path", help="next_url mode: dotted path, e.g. paging.next.link"),
-        param("page_param", "Page / offset parameter", default="page"),
-        param("page_size_param", "Page size parameter", default="limit"),
-        param("page_size", "Page size", "number", default=100),
-        param("id_path", "New-record id path (target)", default="id", help="Dotted path to the id in create responses"),
-        param("body_wrapper", "Wrap body in key (target)", help='e.g. "properties" for HubSpot'),
-        param("create_method", "Create method", "select", default="POST", options=["POST", "PUT"]),
-        param("update_method", "Update method", "select", default="PATCH", options=["PATCH", "PUT", "POST"]),
-        param("update_path", "Update path template", default="{object}/{id}",
+        param("next_path", "Next-Page URL Path", help="next_url mode: dotted path, e.g. paging.next.link"),
+        param("page_param", "Page / Offset Parameter", default="page"),
+        param("page_size_param", "Page Size Parameter", default="limit"),
+        param("page_size", "Page Size", "number", default=100),
+        param("id_path", "New-Record ID Path (target)", default="id", help="Dotted path to the id in create responses"),
+        param("body_wrapper", "Wrap Body in Key (target)", help='e.g. "properties" for HubSpot'),
+        param("create_method", "Create Method", "select", default="POST", options=["POST", "PUT"]),
+        param("update_method", "Update Method", "select", default="PATCH", options=["PATCH", "PUT", "POST"]),
+        param("update_path", "Update Path Template", default="{object}/{id}",
               help="Placeholders: {object} (endpoint), {id}"),
-        param("upsert_path", "Upsert path template", default="{object}/{ext_id}",
+        param("upsert_path", "Upsert Path Template", default="{object}/{ext_id}",
               help="Upsert sends update_method to this path; {ext_id} = value of the external-id field"),
         param("timeout_seconds", "Timeout (s)", "number", default=60),
-        param("max_retries", "Max retries", "number", default=4),
+        param("max_retries", "Max Retries", "number", default=4),
     ]
 
     def __init__(self, name: str, config: dict):

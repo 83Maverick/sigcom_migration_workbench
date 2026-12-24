@@ -55,6 +55,16 @@ class SourceReader:
         Return True when it can; False makes the caller filter the rows as they are read."""
         return False
 
+    def restrict_columns(self, columns: list[str]) -> bool:
+        """Ask the source to return only these columns. True when it does; False = read all, the caller keeps
+        only the chosen ones."""
+        return False
+
+    def apply_filters(self, filters: list[dict]) -> list[dict]:
+        """Ask the source to apply row filters itself. Return the filters it could NOT take (the caller applies
+        those while reading); the default takes none."""
+        return list(filters)
+
     def original_row(self, row: dict) -> dict:
         """Map a lower-cased row back to the source's original column names."""
         return {h: row.get(h.lower()) for h in self.headers}
@@ -92,6 +102,8 @@ class Connector:
     label: str = ""
     description: str = ""
     kinds: tuple[str, ...] = ()        # subset of ("source", "target")
+    category: str = "other"            # groups the connection types in the UI: apps | databases | files | apis | other
+    hidden: bool = False               # True: still works for saved connections, but not offered for new ones
     params: list[dict] = []
 
     def __init__(self, name: str, config: dict):
@@ -175,6 +187,16 @@ class TargetConnector(Connector):
     # -- optional capabilities (return empty / raise NotImplementedError when unsupported)
     def get_record(self, object_name: str, record_id: str) -> dict:
         raise NotImplementedError(f"{self.type} connector cannot read records back")
+
+    def get_records(self, object_name: str, record_ids: list[str], fields: Optional[list[str]] = None) -> dict[str, dict]:
+        """Read several records back. Default: one ``get_record`` per id; connectors with a bulk query override it."""
+        out: dict[str, dict] = {}
+        for rid in record_ids:
+            try:
+                out[str(rid)] = self.get_record(object_name, rid)
+            except Exception:
+                continue
+        return out
 
     def count_records(self, object_name: str) -> Optional[int]:
         return None

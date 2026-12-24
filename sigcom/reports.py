@@ -93,11 +93,14 @@ def _loaded_refs(obj: ObjectMapping, run_dir: Path) -> list[tuple[str, str]]:
     return list(success_map(run_dir, obj.name).items())
 
 
+READBACK_CHUNK = 100     # records read back per call (connectors with a bulk query use one call per chunk)
+
+
 def export_target_success(client: TargetConnector, objects: list[ObjectMapping],
                           run_dir: Path, max_rows: int = 0) -> list[Path]:
     """Write ``<object>_target_success.csv`` from records the target accepted.
 
-    Reading back costs one API call per record, so ``max_rows`` (0 = all) caps it per object; the full
+    Reading back costs one API call per record (one per 100 on targets that can query by id), so ``max_rows`` (0 = all) caps it per object; the full
     source-id -> target-id list is always available from the load results / ``*_load_success`` table."""
     run_dir = Path(run_dir)
     written: list[Path] = []
@@ -124,15 +127,22 @@ def export_target_success(client: TargetConnector, objects: list[ObjectMapping],
 
         def rows():
             nonlocal failures
-            for source_id, target_id in loaded:
+            fields = [c for c in columns if c not in ("_source_id", "id")]
+            for i in range(0, len(loaded), READBACK_CHUNK):
+                part = loaded[i:i + READBACK_CHUNK]
                 try:
-                    data = client.get_record(obj.target_object, target_id)
+                    found = client.get_records(obj.target_object, [t for _, t in part], fields)
                 except Exception as exc:  # a read failure must not lose the rest of the report
-                    failures += 1
-                    log.warning("[%s] read-back failed for %s: %s", obj.name, target_id, exc)
+                    failures += len(part)
+                    log.warning("[%s] read-back failed for %d record(s): %s", obj.name, len(part), exc)
                     continue
-                yield {"_source_id": source_id, "id": target_id,
-                       **{k: data.get(k) for k in columns if k not in ("_source_id", "id")}}
+                for source_id, target_id in part:
+                    data = found.get(str(target_id))
+                    if data is None:
+                        failures += 1
+                        log.warning("[%s] read-back found no record %s", obj.name, target_id)
+                        continue
+                    yield {"_source_id": source_id, "id": target_id, **{k: data.get(k) for k in fields}}
 
         path = run_dir / f"{obj.name}_target_success.csv"
         count = _write(path, columns, rows())

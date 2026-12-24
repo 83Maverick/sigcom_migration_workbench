@@ -1,4 +1,11 @@
-"""Veeva Vault connector (source and target): reads with VQL, bulk object loads through the Vault REST API.
+"""Veeva Vault connector (source and target): reads with VQL; loads through Vault's file staging server.
+
+Load method (``load_method``):
+  file_staging (default)  each batch is written as a CSV to the Vault File Staging Server, and Vault Loader loads it
+                          from there - the way Veeva recommends migrating data. Far fewer API calls, the staged files
+                          stay on the staging server as an audit trail (``keep_staged_files``), and Vault does the
+                          load server-side. Results come back from the Loader success / failure logs.
+  direct_api              records are sent straight to the object API, 500 per call.
 
 Source object: a Vault object name (``product__v``) or a full ``SELECT ... FROM ...`` VQL query.
 
@@ -12,8 +19,9 @@ Endpoints used:
   GET  /api/{v}/metadata/vobjects[/{object}]      object list / field metadata
   GET  /api/{v}/objects/picklists/{picklist}      picklist values
   POST /api/{v}/query                             VQL (reconcile)
-  Bulk mode (Vault Loader):
-  PUT  /api/{v}/services/file_staging/items/{path}          upload the CSV to file staging
+  File staging + Vault Loader:
+  POST /api/{v}/services/file_staging/items                 upload the CSV to the file staging server (multipart)
+  DELETE /api/{v}/services/file_staging/items/{path}        remove it afterwards, when keep_staged_files is off
   POST /api/{v}/services/loader/load                        start the load job
   GET  /api/{v}/services/jobs/{job_id}                      poll the job
   GET  /api/{v}/services/loader/{job_id}/tasks/{task}/successlog | failurelog   per-row results (CSV)
@@ -35,11 +43,14 @@ import requests
 
 from ..errors import ConfigError, ConnectorError, format_errors
 from ..files import fetched
+from ..ratelimit import RateLimiter
 from . import register_connector
 from .base import SourceConnector, SourceReader, TargetConnector, as_bool, param
 
 log = logging.getLogger(__name__)
 
+LOAD_METHODS = ("file_staging", "direct_api")
+STAGING_UPLOAD_LIMIT = 45 * 1024 * 1024     # one-shot upload limit is 50 MB; bigger batches are split
 RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 SESSION_ERRORS = {"INVALID_SESSION_ID"}
 THROTTLE_ERRORS = {"API_LIMIT_EXCEEDED"}
@@ -59,6 +70,7 @@ class VaultSettings:
     burst_limit_threshold: int = 50
     burst_pause_seconds: int = 60
     client_id: str = "sigcom-migration"
+    max_calls_per_sec: float = 0.0        # 0 = no cap; caps EVERY Vault API call of this connection
 
     @property
     def base_url(self) -> str:
@@ -76,7 +88,8 @@ class VaultSettings:
             timeout_seconds=int(c.get("timeout_seconds", 120)), max_retries=int(c.get("max_retries", 5)),
             burst_limit_threshold=int(c.get("burst_limit_threshold", 50)),
             burst_pause_seconds=int(c.get("burst_pause_seconds", 60)),
-            client_id=str(c.get("client_id", "sigcom-migration")))
+            client_id=str(c.get("client_id", "sigcom-migration")),
+            max_calls_per_sec=float(c.get("max_calls_per_sec") or 0))
         if not re.fullmatch(r"v\d+\.\d+", s.api_version):
             raise ConfigError(f"connection '{name}': api_version must look like 'v25.3', got '{s.api_version}'")
         if s.no_triggers and not s.migration_mode:
@@ -126,6 +139,7 @@ class _VqlReader(SourceReader):
 class VaultConnector(SourceConnector, TargetConnector):
     type = "veeva_vault"
     label = "Veeva Vault"
+    category = "apps"
     description = ("Veeva Vault objects (Vault CRM, RIM, PromoMats ...) through the REST API: "
                    "read with VQL, write with object record loads.")
     kinds = ("source", "target")
@@ -136,32 +150,50 @@ class VaultConnector(SourceConnector, TargetConnector):
                                "status__v", "object_type__v", "lifecycle__v", "state__v", "global_id__sys",
                                "link__sys", "stage__sys"})
     params = [
-        param("dns", "Vault DNS", required=True, help="e.g. mycompany-sandbox.veevavault.com (no https://)"),
-        param("api_version", "API version", default="v25.3"),
-        param("api_token", "API access token", "password", help="Preferred: user profile > API tokens (veeva-vault-...)"),
+        param("dns", "Vault DNS", required=True, help="e.g. mycompany.veevavault.com (no https://)"),
+        param("api_version", "API Version", default="v25.3"),
+        param("api_token", "API Access Token", "password", help="Preferred: user profile > API tokens (veeva-vault-...)"),
         param("username", "Username", help="Fallback login when no token is set"),
         param("password", "Password", "password"),
         param("migration_mode", "Record Migration Mode", "bool", default=True,
               help="Needs the Record Migration permission"),
-        param("no_triggers", "Skip triggers", "bool", default=False, help="Only with migration mode"),
-        param("bulk", "Load with Vault Loader", "bool", default=False,
-              help="Sends each batch as one asynchronous Loader job - far fewer API calls for large loads"),
-        param("bulk_batch_size", "Loader rows per job", "number", default=10000),
-        param("bulk_timeout_seconds", "Loader job timeout (s)", "number", default=3600),
-        param("file_source", "Documents: read files from connection",
+        param("no_triggers", "Skip Triggers", "bool", default=False, help="Only with migration mode"),
+        param("load_method", "Load Method", "select", default="file_staging",
+              options=[["file_staging", "File staging server + Vault Loader (recommended)"],
+                       ["direct_api", "Direct object API (500 records per call)"]],
+              help="File staging: each batch is uploaded as a CSV to the Vault File Staging Server and Vault Loader "
+                   "loads it from there"),
+        param("staging_folder", "File Staging Folder", default="/smw",
+              help="Folder on the Vault File Staging Server for the load files (one sub-folder per object)"),
+        param("keep_staged_files", "Keep Staged Files", "bool", default=True,
+              help="Audit trail of exactly what was loaded. Off = delete each file after its Loader job finishes"),
+        param("bulk_batch_size", "Loader Rows per Job", "number", default=10000),
+        param("bulk_timeout_seconds", "Loader Job Timeout (s)", "number", default=3600),
+        param("file_source", "Document Files Connection",
               help="For document loads (object 'documents'): the S3 / Azure / GCS / SFTP / folder connection that holds the files"),
-        param("max_file_mb", "Documents: max file size (MB)", "number", default=250),
+        param("max_file_mb", "Maximum Document Size (MB)", "number", default=250),
         param("timeout_seconds", "Timeout (s)", "number", default=120),
-        param("max_retries", "Max retries", "number", default=5),
-        param("burst_limit_threshold", "Pause when burst calls left <", "number", default=50),
-        param("burst_pause_seconds", "Burst pause (s)", "number", default=60),
-        param("client_id", "Client ID (shows in Vault API logs)", default="sigcom-migration"),
+        param("max_retries", "Max Retries", "number", default=5),
+        param("burst_limit_threshold", "Burst Pause Threshold", "number", default=50,
+              help="Pause all calls when fewer than this many burst-limit calls remain"),
+        param("burst_pause_seconds", "Burst Pause (s)", "number", default=60),
+        param("max_calls_per_sec", "Max API Calls per Second", "number", default=0,
+              help="0 = no limit. Caps every Vault call of this connection (loads, Loader polling, read-back) to stay under the burst limit"),
+        param("client_id", "Client ID", default="sigcom-migration", help="Identifies SMW in the Vault API logs"),
     ]
 
     def __init__(self, name: str, config: dict):
         super().__init__(name, config)
         self.s = VaultSettings.from_config(name, self.config)
-        self.bulk_mode = as_bool(self.get("bulk", False))
+        raw = config or {}      # before defaults: tells a saved choice from the default
+        method = str(raw.get("load_method") or "").strip().lower()
+        if not method:          # connections saved before load_method existed kept the old 'bulk' checkbox
+            method = ("file_staging" if as_bool(raw["bulk"]) else "direct_api") if raw.get("bulk") not in (None, "") \
+                else "file_staging"
+        if method not in LOAD_METHODS:
+            raise ConfigError(f"connection '{name}': load_method must be one of {', '.join(LOAD_METHODS)}, got '{method}'")
+        self.load_method = method
+        self.bulk_mode = method == "file_staging"
         if self.bulk_mode:
             self.max_batch_size = int(self.get("bulk_batch_size", 10000) or 10000)
         self.http = requests.Session()
@@ -169,15 +201,21 @@ class VaultConnector(SourceConnector, TargetConnector):
         self._auth_ready = False
         self._token_rejected = False
         self._auth_lock = threading.RLock()   # parallel batches share one session; re-login once, not per thread
+        self._gate = threading.Lock()         # guards _pause_until / burst bookkeeping, shared by every worker
+        self._pause_until = 0.0               # monotonic time before which no worker sends a call
+        self._pace = RateLimiter(self.s.max_calls_per_sec)
+        self._meta: dict[str, dict] = {}      # object metadata cache: one GET per object per connection
+        self._meta_lock = threading.Lock()
 
     def check_config(self) -> None:
-        if not self.config.get("dns"):
-            raise ConfigError(f"connection '{self.name}' (veeva_vault): Vault DNS is required")
+        super().check_config()
 
     def test(self) -> str:
         self.authenticate()
         body = self._request("GET", "/metadata/vobjects")
-        return f"Connected to {self.s.dns} ({self.s.api_version}), {len(body.get('objects', []))} objects visible"
+        how = "file staging + Vault Loader" if self.bulk_mode else "direct object API"
+        return (f"Connected to {self.s.dns} ({self.s.api_version}), {len(body.get('objects', []))} objects visible; "
+                f"loads use {how}")
 
     def list_objects(self) -> list[str]:
         body = self._request("GET", "/metadata/vobjects")
@@ -239,15 +277,39 @@ class VaultConnector(SourceConnector, TargetConnector):
         log.warning("%s - retry %d/%d in %.1fs", reason, attempt, self.s.max_retries, delay)
         time.sleep(delay)
 
+    def _wait_turn(self) -> None:
+        """Before every call: honour a pause another worker started, then the per-second cap."""
+        while True:
+            with self._gate:
+                wait = self._pause_until - time.monotonic()
+            if wait <= 0:
+                break
+            time.sleep(min(wait, 5.0))
+        self._pace.acquire()
+
+    def _pause_all(self, seconds: float, why: str) -> None:
+        """One shared pause for all workers (not one sleep per worker, repeated per response)."""
+        now = time.monotonic()
+        with self._gate:
+            if self._pause_until > now:
+                return                       # already paused: replies still in flight must not re-arm it
+            self._pause_until = now + seconds
+        log.warning("%s - pausing every call for %.0fs", why, seconds)
+
     def _throttle(self, resp: requests.Response) -> None:
-        remaining = resp.headers.get("X-VaultAPI-BurstLimitRemaining")
+        h = resp.headers
+        remaining = h.get("X-VaultAPI-BurstLimitRemaining")
         if remaining and remaining.isdigit() and int(remaining) < self.s.burst_limit_threshold:
-            log.warning("Vault burst limit low (%s calls left) - pausing %ss",
-                        remaining, self.s.burst_pause_seconds)
-            time.sleep(self.s.burst_pause_seconds)
-        daily = resp.headers.get("X-VaultAPI-DailyLimitRemaining")
+            self._pause_all(self.s.burst_pause_seconds,
+                            f"Vault burst limit low ({remaining} of {h.get('X-VaultAPI-BurstLimitTotal', '?')} calls left)")
+        daily = h.get("X-VaultAPI-DailyLimitRemaining")
         if daily and daily.isdigit() and int(daily) < 1000:
             log.warning("Vault daily API limit low: %s calls left", daily)
+
+    @staticmethod
+    def _retry_after(resp: requests.Response) -> float:
+        value = resp.headers.get("Retry-After", "")
+        return min(float(value), 300.0) if value.replace(".", "", 1).isdigit() else 0.0
 
     def _request(self, method: str, path: str, *, idempotent: bool = True, **kwargs) -> dict:
         """Send a request with re-auth, throttling and retries.
@@ -262,6 +324,7 @@ class VaultConnector(SourceConnector, TargetConnector):
         last_error: Any = None
         for attempt in range(1, self.s.max_retries + 1):
             sid = self.session_id
+            self._wait_turn()
             try:
                 resp = self.http.request(method, f"{self.s.base_url}{path}",
                                          headers=self._headers(extra_headers),
@@ -282,7 +345,10 @@ class VaultConnector(SourceConnector, TargetConnector):
             self._throttle(resp)
             if resp.status_code in RETRYABLE_HTTP and (idempotent or resp.status_code == 429):
                 last_error = f"HTTP {resp.status_code}"
-                self._backoff(attempt, f"HTTP {resp.status_code} on {method} {path}")
+                if resp.status_code == 429:           # the server told us how long to stay away: all workers wait
+                    self._pause_all(self._retry_after(resp) or min(60.0, 2.0 ** attempt), "Vault answered HTTP 429")
+                else:
+                    self._backoff(attempt, f"HTTP {resp.status_code} on {method} {path}")
                 continue
 
             if want_text and "json" not in resp.headers.get("Content-Type", "").lower():
@@ -314,7 +380,7 @@ class VaultConnector(SourceConnector, TargetConnector):
                     continue
                 if types & THROTTLE_ERRORS:
                     last_error = format_errors(body.get("errors"))
-                    self._backoff(attempt + 2, "Vault API limit exceeded")
+                    self._pause_all(min(120.0, 2.0 ** (attempt + 2)) + random.uniform(0, 1), "Vault API limit exceeded")
                     continue
             return body
         raise ConnectorError(f"{method} {path} failed after {self.s.max_retries} attempts: {last_error}")
@@ -385,14 +451,9 @@ class VaultConnector(SourceConnector, TargetConnector):
                 out.append(fail("FILE_ERROR", str(exc)))
         return out
 
-    # ------------------------------------------------------------------ Vault Loader (bulk)
-    def _bulk_write(self, object_name: str, records: list[dict], operation: str,
-                    id_param: Optional[str]) -> list[dict]:
-        """One Vault Loader job per batch: stage the CSV, start the load, wait, read the per-row logs.
-
-        Loader logs list rows in the order submitted, so results are paired by position; a row id
-        column in the logs, when present, takes precedence. Counts that do not add up fail the
-        unmatched rows instead of guessing."""
+    # ------------------------------------------------------------------ File staging server + Vault Loader
+    @staticmethod
+    def _loader_csv(records: list[dict]) -> bytes:
         headers: list[str] = []
         for rec in records:
             headers += [k for k in rec if k not in headers]
@@ -402,23 +463,68 @@ class VaultConnector(SourceConnector, TargetConnector):
         for rec in records:
             writer.writerow(["" if rec.get(h) is None else ("true" if rec[h] is True else "false" if rec[h] is False else str(rec[h]))
                              for h in headers])
-        stage = f"/sigcom/{object_name}-{int(time.time() * 1000)}-{random.randint(1000, 9999)}.csv"
-        body = self._request("PUT", f"/services/file_staging/items{stage}", data=buf.getvalue().encode("utf-8"),
-                             headers={"Content-Type": "application/octet-stream"}, idempotent=True)
+        return buf.getvalue().encode("utf-8")
+
+    def _staging_path(self, object_name: str) -> str:
+        folder = "/" + str(self.get("staging_folder", "/smw") or "/smw").strip().strip("/")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        return f"{folder}/{object_name}/{object_name}-{stamp}-{random.randint(100000, 999999)}.csv"
+
+    def stage_file(self, path: str, data: bytes) -> None:
+        """Upload one file to the Vault File Staging Server (parent folders are created by Vault)."""
+        body = self._request("POST", "/services/file_staging/items", idempotent=True,
+                             data={"kind": "file", "path": path, "overwrite": "true"},
+                             files={"file": (path.rsplit("/", 1)[-1], data, "text/csv")})
         if body.get("responseStatus") != "SUCCESS":
-            raise ConnectorError(f"Cannot stage Loader file: {format_errors(body.get('errors'))}", body.get("errors"))
+            raise ConnectorError(f"Cannot upload {path} to the Vault file staging server: "
+                                 f"{format_errors(body.get('errors'))}", body.get("errors"))
+
+    def unstage_file(self, path: str) -> None:
+        try:
+            self._request("DELETE", f"/services/file_staging/items{path}")
+        except ConnectorError as exc:          # a leftover file is harmless; the load already finished
+            log.warning("Could not remove %s from the file staging server: %s", path, exc)
+
+    def _bulk_write(self, object_name: str, records: list[dict], operation: str,
+                    id_param: Optional[str]) -> list[dict]:
+        """Load one batch through Vault's file staging server: write the batch as a CSV to the staging server,
+        start a Vault Loader job that reads it from there, wait, then read the per-row success / failure logs.
+
+        Loader logs list rows in the order submitted, so results are paired by position; a row id
+        column in the logs, when present, takes precedence. Counts that do not add up fail the
+        unmatched rows instead of guessing."""
+        data = self._loader_csv(records)
+        if len(data) > STAGING_UPLOAD_LIMIT and len(records) > 1:      # over the one-shot upload size: split
+            half = len(records) // 2
+            return (self._bulk_write(object_name, records[:half], operation, id_param)
+                    + self._bulk_write(object_name, records[half:], operation, id_param))
+        stage = self._staging_path(object_name)
+        self.stage_file(stage, data)
+        log.info("Staged %d %s row(s) on the Vault file staging server: %s", len(records), object_name, stage)
         spec = {"object_type": "vobjects__v", "object": object_name,
                 "action": "create" if operation == "create" else operation, "file": stage, "order": 1}
         if operation in ("upsert", "update") and id_param:
             spec["idparam"] = id_param
+        if self.s.migration_mode:
+            spec["recordmigrationmode"] = True
+        if self.s.no_triggers:
+            spec["notriggers"] = True
         started = self._request("POST", "/services/loader/load", json=[spec], idempotent=False,
                                 headers={"Content-Type": "application/json"})
         if started.get("responseStatus") != "SUCCESS":
-            raise ConnectorError(f"Loader job not started: {format_errors(started.get('errors'))}", started.get("errors"))
+            raise ConnectorError(f"Vault Loader job not started for {stage}: {format_errors(started.get('errors'))}",
+                                 started.get("errors"))
         job_id = started.get("job_id")
         tasks = started.get("tasks") or []
         task_id = (tasks[0].get("task_id") if tasks else None) or 1
+        log.info("Vault Loader job %s is loading %s from the staging server", job_id, stage)
+        try:
+            return self._loader_results(job_id, task_id, records)
+        finally:
+            if not as_bool(self.get("keep_staged_files", True)):
+                self.unstage_file(stage)
 
+    def _loader_results(self, job_id, task_id, records: list[dict]) -> list[dict]:
         deadline = time.time() + int(self.get("bulk_timeout_seconds", 3600) or 3600)
         wait = 3.0
         while True:
@@ -477,12 +583,45 @@ class VaultConnector(SourceConnector, TargetConnector):
                                 f"{format_errors(body.get('errors'))}", body.get("errors"))
         return body.get("data") or {}
 
+    READBACK_CHUNK = 100          # ids per VQL query; one call instead of 100 single-record GETs
+
+    def get_records(self, object_name: str, record_ids: list[str], fields: Optional[list[str]] = None) -> dict[str, dict]:
+        """Read many records back with VQL ``WHERE id IN (...)``: ~100x fewer API calls than one GET per record.
+        Returns {id: record}. If a query is refused (e.g. a field that cannot be queried) that chunk falls back
+        to single reads, so the report is never less complete than before."""
+        out: dict[str, dict] = {}
+        want = [f for f in dict.fromkeys(["id", *(fields or [])]) if re.fullmatch(r"[A-Za-z_][\w.]*", f)]
+        for i in range(0, len(record_ids), self.READBACK_CHUNK):
+            chunk = [r for r in record_ids[i:i + self.READBACK_CHUNK] if re.fullmatch(r"[\w.-]+", str(r))]
+            if not chunk:
+                continue
+            ids = ", ".join(f"'{r}'" for r in chunk)
+            try:
+                for rec in self.query_all(f"SELECT {', '.join(want)} FROM {object_name} WHERE id IN ({ids})"):
+                    out[str(rec.get("id"))] = rec
+                continue
+            except ConnectorError as exc:
+                log.warning("[%s] batched read-back refused (%s) - reading %d record(s) one by one", self.name, exc, len(chunk))
+            for rid in chunk:
+                try:
+                    out[str(rid)] = self.get_record(object_name, rid)
+                except ConnectorError as exc:
+                    log.warning("[%s] read-back failed for %s: %s", self.name, rid, exc)
+        return out
+
     def get_object_metadata(self, object_name: str) -> dict:
+        with self._meta_lock:
+            cached = self._meta.get(object_name)
+        if cached is not None:
+            return cached                      # metadata does not change during a run: one API call per object
         body = self._request("GET", f"/metadata/vobjects/{object_name}")
         if body.get("responseStatus") != "SUCCESS":
             raise ConnectorError(f"Cannot read metadata for {object_name}: "
                                 f"{format_errors(body.get('errors'))}", body.get("errors"))
-        return body.get("object", {})
+        meta = body.get("object", {})
+        with self._meta_lock:
+            self._meta[object_name] = meta
+        return meta
 
     def get_picklist_values(self, picklist_name: str) -> list[str]:
         body = self._request("GET", f"/objects/picklists/{picklist_name}")
@@ -514,16 +653,18 @@ class VaultConnector(SourceConnector, TargetConnector):
                     for h in self.open(object_name).headers]
         return super().describe_object(object_name)
 
-    def open(self, object_name: str) -> _VqlReader:
-        """Source object: a Vault object name (`product__v`) or a full `SELECT ... FROM ...` VQL query."""
+    def open(self, object_name: str, columns: Optional[list[str]] = None) -> _VqlReader:
+        """Source object: a Vault object name (`product__v`) or a full `SELECT ... FROM ...` VQL query.
+        ``columns`` (object names only) limits the VQL to those fields, so Vault sends less data."""
         if _SELECT.match(object_name):
             select = re.match(r"^\s*select\s+(.*?)\s+from\b", object_name, re.I | re.S)
             headers = [c.strip().split()[-1] for c in select.group(1).split(",")] if select else []
             return _VqlReader(self, object_name, "VQL query", headers)
         fields, size = [], 0
+        want = {c.lower() for c in columns} if columns else None
         for f in self.get_object_metadata(object_name).get("fields", []):
             name = f.get("name")
-            if not name or f.get("queryable") is False:
+            if not name or f.get("queryable") is False or (want is not None and name.lower() not in want):
                 continue
             size += len(name) + 2
             if size > 6000:  # keep the query comfortably inside Vault's request size limit

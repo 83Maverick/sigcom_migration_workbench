@@ -85,9 +85,9 @@ class TempCsvReader(SourceCSV):
 _COMMON = [
     param("prefix", "Folder (prefix)", help="Optional path inside the bucket/container, e.g. exports/2026/. Files are listed and written under it"),
     param("encoding", "Encoding", default="utf-8-sig", help="For CSV files. utf-8-sig also reads files saved by Excel"),
-    param("delimiter", "CSV delimiter", default=",", help="Used for .csv/.txt; .tsv files always use a tab"),
-    param("write_format", "Format of files written (target)", "select", default="csv", options=["csv", "jsonl"]),
-    param("overwrite", "Overwrite files on first write", "bool", default=True, help="Target only. Off = append to the existing file"),
+    param("delimiter", "CSV Delimiter", default=",", help="Used for .csv/.txt; .tsv files always use a tab"),
+    param("write_format", "Output File Format", "select", default="csv", options=["csv", "jsonl"]),
+    param("overwrite", "Overwrite Existing Files", "bool", default=True, help="Target only. Off = append to the existing file"),
 ]
 
 
@@ -330,15 +330,16 @@ class ObjectStoreConnector(SourceConnector, TargetConnector):
 class S3Connector(ObjectStoreConnector):
     type = "s3"
     label = "Amazon S3"
+    category = "files"
     description = "Read files from, or write result files to, an S3 bucket (also works with S3-compatible storage such as MinIO)."
     params = [
         param("bucket", "Bucket", required=True),
         *_COMMON[:1],
         param("region", "Region", help="e.g. eu-west-1. Optional for most buckets"),
-        param("access_key_id", "Access key ID", help="Leave empty to use the machine's AWS credentials (environment, profile or IAM role)"),
-        param("secret_access_key", "Secret access key", "password"),
-        param("session_token", "Session token", "password", help="Only for temporary credentials"),
-        param("endpoint_url", "Custom endpoint", help="Only for S3-compatible storage (MinIO, Ceph ...), e.g. https://minio.company.com"),
+        param("access_key_id", "Access Key ID", help="Leave empty to use the machine's AWS credentials (environment, profile or IAM role)"),
+        param("secret_access_key", "Secret Access Key", "password"),
+        param("session_token", "Session Token", "password", help="Only for temporary credentials"),
+        param("endpoint_url", "Custom Endpoint", help="Only for S3-compatible storage (MinIO, Ceph ...), e.g. https://minio.company.com"),
         *_COMMON[1:],
     ]
     sdk_hint = "boto3"
@@ -389,14 +390,15 @@ class S3Connector(ObjectStoreConnector):
 class AzureBlobConnector(ObjectStoreConnector):
     type = "azure_blob"
     label = "Azure Blob Storage"
+    category = "files"
     description = "Read files from, or write result files to, an Azure Blob container (works with ADLS Gen2 accounts too)."
     params = [
         param("container", "Container", required=True),
         *_COMMON[:1],
-        param("connection_string", "Connection string", "password", help="Easiest: Storage account → Access keys → Connection string. Leave empty to use account name + key / SAS below"),
-        param("account_name", "Storage account name", help="Used when there is no connection string"),
-        param("account_key", "Account key", "password"),
-        param("sas_token", "SAS token", "password", help="Alternative to the account key; the token must allow list, read and (for targets) write"),
+        param("connection_string", "Connection String", "password", help="Easiest: Storage account → Access keys → Connection string. Leave empty to use account name + key / SAS below"),
+        param("account_name", "Storage Account Name", help="Used when there is no connection string"),
+        param("account_key", "Account Key", "password"),
+        param("sas_token", "SAS Token", "password", help="Alternative to the account key; the token must allow list, read and (for targets) write"),
         *_COMMON[1:],
     ]
     sdk_hint = "azure-storage-blob"
@@ -446,12 +448,13 @@ class AzureBlobConnector(ObjectStoreConnector):
 class GcsConnector(ObjectStoreConnector):
     type = "gcs"
     label = "Google Cloud Storage"
+    category = "files"
     description = "Read files from, or write result files to, a Google Cloud Storage bucket."
     params = [
         param("bucket", "Bucket", required=True),
         *_COMMON[:1],
         param("project", "Project ID", help="Optional; taken from the key file or the environment when empty"),
-        param("credentials_file", "Service-account key file", help="Path to the JSON key file on this machine. Leave empty to use Application Default Credentials (gcloud login or attached service account)"),
+        param("credentials_file", "Service-Account Key File", help="Path to the JSON key file on this machine. Leave empty to use Application Default Credentials (gcloud login or attached service account)"),
         *_COMMON[1:],
     ]
     sdk_hint = "google-cloud-storage"

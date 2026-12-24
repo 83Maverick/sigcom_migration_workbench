@@ -92,6 +92,7 @@ def _sf_id_18(v, arg, ctx):
 class SalesforceConnector(SourceConnector, TargetConnector):
     type = "salesforce"
     label = "Salesforce"
+    category = "apps"
     description = "Salesforce REST API: read with SOQL, write with sObject Collections (create/update/upsert)."
     kinds = ("source", "target")
     max_batch_size = 200
@@ -99,23 +100,23 @@ class SalesforceConnector(SourceConnector, TargetConnector):
     params = [
         param("login_url", "Login / My Domain URL", default="https://login.salesforce.com"),
         param("instance_url", "Instance URL", help="Required with an access token, e.g. https://acme.my.salesforce.com"),
-        param("access_token", "Access token", "password", help="Use instead of the OAuth fields below"),
-        param("client_id", "Connected app client ID"),
-        param("client_secret", "Connected app client secret", "password"),
+        param("access_token", "Access Token", "password", help="Use instead of the OAuth fields below"),
+        param("client_id", "Connected App Client ID"),
+        param("client_secret", "Connected App Client Secret", "password"),
         param("username", "Username"),
         param("password", "Password", "password"),
-        param("security_token", "Security token", "password"),
-        param("api_version", "API version", default="v60.0"),
+        param("security_token", "Security Token", "password"),
+        param("api_version", "API Version", default="v60.0"),
         param("timeout_seconds", "Timeout (s)", "number", default=120),
-        param("max_retries", "Max retries", "number", default=5),
+        param("max_retries", "Max Retries", "number", default=5),
         param("bulk", "Load with Bulk API 2.0", "bool", default=False,
               help="Sends each batch as one asynchronous bulk job - far fewer API calls for large loads"),
-        param("bulk_batch_size", "Bulk rows per job", "number", default=10000,
+        param("bulk_batch_size", "Bulk Rows per Job", "number", default=10000,
               help="Rows per bulk job (Salesforce allows up to 150 MB per job)"),
-        param("bulk_timeout_seconds", "Bulk job timeout (s)", "number", default=3600),
-        param("file_source", "Documents: read files from connection",
+        param("bulk_timeout_seconds", "Bulk Job Timeout (s)", "number", default=3600),
+        param("file_source", "Document Files Connection",
               help="For ContentVersion / Attachment loads: the S3 / Azure / GCS / SFTP / folder connection that holds the files"),
-        param("max_file_mb", "Documents: max file size (MB)", "number", default=250,
+        param("max_file_mb", "Maximum Document Size (MB)", "number", default=250,
               help="Larger files are rejected before upload (the REST API accepts up to 2 GB per ContentVersion)"),
     ]
     file_objects = frozenset({"ContentVersion", "Attachment"})

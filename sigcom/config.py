@@ -15,7 +15,8 @@ from .transforms import TransformError, compile_chain, parse_spec, template_colu
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 VALID_OPERATIONS = {"create", "upsert", "update"}
 VALID_ON_MISSING = {"error", "null"}
-VALID_FILTER_OPS = {"equals", "not_equals", "in", "not_in", "is_blank", "not_blank", "regex"}
+VALID_FILTER_OPS = {"equals", "not_equals", "in", "not_in", "is_blank", "not_blank", "regex", "contains", "not_contains",
+                    "starts_with", "ends_with", "gt", "gte", "lt", "lte"}
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 

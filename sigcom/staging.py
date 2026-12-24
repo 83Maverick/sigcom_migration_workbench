@@ -343,9 +343,53 @@ def column_names(headers: list[str]) -> list[str]:
     return out
 
 
+def clean_filters(filters: Optional[list]) -> list[dict]:
+    """Extraction filters as [{field, op, values}]; refuses unknown operators so a typo cannot extract everything."""
+    from .transformer import FILTER_OPS
+    out = []
+    for f in filters or []:
+        field, op = str(f.get("field") or "").strip(), str(f.get("op") or "equals").strip()
+        if not field:
+            continue
+        if op not in FILTER_OPS:
+            raise ConnectorError(f"Unknown filter operator '{op}'. Use one of: {', '.join(FILTER_OPS)}")
+        raw = f.get("values") if f.get("values") is not None else f.get("value", "")
+        vals = [str(v).strip() for v in (raw if isinstance(raw, list) else str(raw).split(","))]
+        vals = [v for v in vals if v != ""]
+        vals = [] if op in ("is_blank", "not_blank") else vals if op in ("in", "not_in") else vals[:1]
+        if op not in ("is_blank", "not_blank") and not vals:
+            raise ConnectorError(f"Filter on '{field}' needs a value")
+        out.append({"field": field, "op": op, "values": vals})
+    return out
+
+
+def open_extract_reader(src, source_object: str, columns: Optional[list[str]] = None,
+                        filters: Optional[list] = None):
+    """Open a source for extraction with the user's field choice and row filters pushed as close to the source
+    as that source allows. Returns (reader, filters_still_to_apply_while_reading)."""
+    import inspect
+    flt = clean_filters(filters)
+    cols = list(columns) if columns else None
+    extra = [f["field"] for f in flt if cols and f["field"].lower() not in {c.lower() for c in cols}]
+    if cols and "columns" in inspect.signature(src.open).parameters:
+        reader = src.open(str(source_object), columns=cols + extra)      # e.g. Salesforce / Vault: select only these
+    else:
+        reader = src.open(str(source_object))
+    known = {h.lower() for h in reader.headers}
+    for f in flt:
+        if f["field"].lower() not in known:
+            raise ConnectorError(f"Filter column '{f['field']}' is not in {getattr(reader, 'label', 'the source')}. "
+                                 f"Columns: {', '.join(reader.headers[:30])}")
+    left = reader.apply_filters(flt) if flt else []
+    if cols:
+        reader.restrict_columns(cols + extra)       # SQL: the database returns only these columns
+    return reader, left
+
+
 def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] = None, mode: str = "replace",
                      limit: Optional[int] = None, batch_size: int = 1000,
-                     since_column: Optional[str] = None, since: Optional[str] = None) -> dict:
+                     since_column: Optional[str] = None, since: Optional[str] = None,
+                     filters: Optional[list] = None) -> dict:
     """Copy every row of a source reader into a (new) table of a SQL connection.
 
     mode "replace": drop and re-create the table - only if this tool created it earlier.
@@ -353,7 +397,9 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
     All columns are TEXT (exactly what the source returned) plus audit columns: ``_row_id`` (row number in the
     source), ``_extract_status`` (success / failed), ``_extract_error`` (why a row failed) and ``_extracted_at``.
     """
+    from .transformer import passes_filters
     sql = _sql_connector(conn)
+    row_filters = clean_filters(filters)            # filters the source could not apply itself (see open_extract_reader)
     if not TABLE_NAME.match(table or ""):
         raise ConnectorError("Table name must start with a letter or _ and use only letters, digits and _ (max 63 characters)")
     if mode not in ("replace", "append"):
@@ -396,7 +442,9 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
 
     cols = [ROW_ID, EXTRACT_STATUS] + names + [EXTRACT_ERROR, EXTRACT_MARK]
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    started, total, failed, batch = time.time(), 0, 0, []
+    started, total, failed, batch, filtered = time.time(), 0, 0, [], 0
+    if row_filters:
+        log.info("Filtering rows while reading: %s", "; ".join(f"{f['field']} {f['op']} {','.join(f['values'])}" for f in row_filters))
     log.info("Extracting %d column(s) from %s into %s.%s (%s)", len(names), getattr(reader, "label", reader.name),
              conn.name, table, "replace" if mode == "replace" else "append")
     if not exists or mode == "replace":   # create the table up front so an empty source still yields a table
@@ -405,6 +453,9 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
         meta.create_all(sql.engine)
     for row_no, row, parse_error in reader.rows():
         if skip_older and not parse_error and not is_newer(row.get(skip_older[0]), skip_older[1]):
+            continue
+        if row_filters and not parse_error and not passes_filters(row, row_filters):
+            filtered += 1
             continue
         if parse_error:      # keep the bad row visible instead of silently dropping it
             batch.append({ROW_ID: row_no, EXTRACT_STATUS: "failed", EXTRACT_ERROR: parse_error, EXTRACT_MARK: stamp})
@@ -424,7 +475,7 @@ def extract_to_table(reader, conn, table: str, *, columns: Optional[list[str]] =
     log.info("Done: %d row(s) written to %s.%s in %.1fs%s", total, conn.name, table, seconds,
              f" ({failed} row(s) could not be read and are marked failed)" if failed else "")
     return {"table": table, "rows": total, "failed": failed, "columns": names, "seconds": seconds, "mode": mode,
-            "since": since or None}
+            "since": since or None, "filtered_out": filtered}
 
 
 def _newest(sql: SqlConnector, table: str, column: str) -> Optional[str]:

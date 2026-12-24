@@ -72,6 +72,10 @@ def compile_chain(specs: list | None) -> list[tuple[str, TransformFn, Any]]:
         if name not in REGISTRY:
             raise TransformError(
                 f"Unknown transform '{name}'. Available: {', '.join(sorted(REGISTRY))}")
+        if name in ("picklist", "value_map"):
+            arg = _ValueList(_opt(arg))              # build the look-up tables once, not per row
+        elif name == "multi_picklist":
+            arg = _PreparedMulti(_opt(arg))
         chain.append((name, REGISTRY[name], arg))
     return chain
 
@@ -357,32 +361,68 @@ def _substring(v, arg, ctx):
 
 # --------------------------------------------------------------------------- picklists
 
-_CI_CACHE: dict[int, dict] = {}
+class _ValueList:
+    """A value-list (LOV) mapping prepared once, so each row costs one or two dict look-ups.
+
+    Resolution order (unchanged): exact key -> case-insensitive key -> ``default`` -> ``passthrough`` -> reject.
+    The lower-cased copy of the map is built when the transform chain is compiled, never per row.
+    """
+    __slots__ = ("exact", "folded", "has_default", "default", "passthrough")
+
+    def __init__(self, opts: dict):
+        mapping = opts.get("map") or {}
+        self.exact = dict(mapping)
+        # later keys win on a case clash, exactly as the old per-call dict comprehension did
+        self.folded = ({str(k).lower(): val for k, val in mapping.items()}
+                       if opts.get("case_insensitive", True) else {})
+        self.has_default = "default" in opts
+        self.default = opts.get("default")
+        self.passthrough = bool(opts.get("passthrough"))
+
+    def lookup(self, key: str) -> Any:
+        try:
+            return self.exact[key]
+        except KeyError:
+            pass
+        if self.folded:
+            try:
+                return self.folded[key.lower()]
+            except KeyError:
+                pass
+        if self.has_default:
+            return self.default
+        if self.passthrough:
+            return key
+        raise TransformError(f"value {key!r} has no mapping (add it to the map or set a default)")
 
 
-def _map_value(key: str, opts: dict) -> Any:
-    mapping = opts.get("map") or {}
-    if key in mapping:
-        return mapping[key]
-    if opts.get("case_insensitive", True):
-        lowered = _CI_CACHE.setdefault(id(mapping), {str(k).lower(): val for k, val in mapping.items()})
-        if key.lower() in lowered:
-            return lowered[key.lower()]
-    if "default" in opts:
-        return opts["default"]
-    if opts.get("passthrough"):
-        return key
-    raise TransformError(f"value {key!r} has no mapping (add it to the map or set a default)")
+def _value_list(arg: Any) -> "_ValueList":
+    """The prepared list for a transform argument. ``compile_chain`` swaps the argument for a prepared
+    list up front; direct calls with a plain dict (tests, custom code) still work."""
+    return arg if isinstance(arg, _ValueList) else _ValueList(_opt(arg))
+
+
+def _map_value(key: str, opts: dict) -> Any:       # kept for custom transforms that imported it
+    return _ValueList(opts).lookup(key)
 
 
 @register("picklist", elementwise=True)
 def _picklist(v, arg, ctx):
     """{picklist: {map: {'Source Label': 'target_value'}, default: 'other'}}
     Without default/passthrough, unmapped values reject the record - usually what you want."""
-    return _map_value(str(v).strip(), _opt(arg))
+    return _value_list(arg).lookup(str(v).strip())
 
 
 REGISTRY["value_map"] = REGISTRY["picklist"]  # same behaviour for non-picklist lookups
+
+
+class _PreparedMulti:
+    """multi_picklist options plus their prepared value list (built once per chain)."""
+    __slots__ = ("opts", "lov")
+
+    def __init__(self, opts: dict):
+        self.opts = opts
+        self.lov = _ValueList(opts) if opts.get("map") or "default" in opts else None
 
 
 @register("multi_picklist")
@@ -390,11 +430,12 @@ def _multi_picklist(v, arg, ctx):
     """Multi-select text ('A;B;C') -> multi-value list ('a,b,c'), mapping each part. Separators are configurable."""
     if v is None:
         return None
-    opts = _opt(arg)
+    opts = arg.opts if isinstance(arg, _PreparedMulti) else _opt(arg)
+    lov = arg.lov if isinstance(arg, _PreparedMulti) else (_ValueList(opts) if opts.get("map") or "default" in opts else None)
     parts = [p.strip() for p in str(v).split(opts.get("separator", ";")) if p.strip()]
     mapped: list[str] = []
     for part in parts:
-        value = _map_value(part, opts) if opts.get("map") or "default" in opts else part
+        value = lov.lookup(part) if lov is not None else part
         if value and value not in mapped:
             mapped.append(value)
     return opts.get("output_separator", ",").join(mapped) or None

@@ -27,10 +27,10 @@ def _raise_csv_field_limit() -> None:
 _raise_csv_field_limit()
 
 _PARAMS = [
-    param("path", "Folder or file path", required=True, help="Folder holding the CSV files, or a single .csv file"),
+    param("path", "Folder or File Path", required=True, help="Folder holding the CSV files, or a single .csv file"),
     param("encoding", "Encoding", default="utf-8-sig", help="utf-8-sig also reads files saved with a byte-order mark (Excel)"),
     param("delimiter", "Delimiter", default=","),
-    param("overwrite", "Overwrite files on first write", "bool", default=True,
+    param("overwrite", "Overwrite Existing Files", "bool", default=True,
           help="Target only. Off = append to existing files"),
 ]
 
@@ -69,9 +69,11 @@ class SourceCSV(SourceReader):
 @register_connector
 class CsvConnector(SourceConnector, TargetConnector):
     type = "csv"
-    label = "CSV files"
+    label = "CSV Files"
     description = "Read from or write to a folder of CSV files (exports, spreadsheets)."
     kinds = ("source", "target")
+    category = "files"
+    hidden = True          # superseded by "Files (CSV, TXT, fixed-width)"; kept so saved CSV connections still work
     params = _PARAMS
     default_id_field = "id"
 

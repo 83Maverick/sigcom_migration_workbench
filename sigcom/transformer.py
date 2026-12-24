@@ -10,6 +10,21 @@ from .transforms import TransformError, compile_chain, run_chain
 from .xref import XrefStore
 
 
+def _compare(value: str, raw_values: list, test) -> bool:
+    """Numbers compare as numbers, everything else (ISO dates, codes) as text."""
+    if not raw_values or value == "":
+        return False
+    other = str(raw_values[0]).strip()
+    try:
+        return test(float(value), float(other))
+    except ValueError:
+        return test(value, other)
+
+
+FILTER_OPS = ("equals", "not_equals", "in", "not_in", "is_blank", "not_blank", "contains", "not_contains",
+              "starts_with", "ends_with", "gt", "gte", "lt", "lte", "regex")
+
+
 def passes_filters(row: dict, filters: list[dict]) -> bool:
     """Row-level include filters, e.g. {field: IsDeleted, op: not_in, values: ['true', '1']}."""
     for flt in filters:
@@ -26,6 +41,14 @@ def passes_filters(row: dict, filters: list[dict]) -> bool:
             "is_blank": lambda: value == "",
             "not_blank": lambda: value != "",
             "regex": lambda: any(re.search(str(p), value) for p in raw_values),
+            "contains": lambda: any(v in low for v in values),
+            "not_contains": lambda: not any(v in low for v in values),
+            "starts_with": lambda: any(low.startswith(v) for v in values),
+            "ends_with": lambda: any(low.endswith(v) for v in values),
+            "gt": lambda: _compare(value, raw_values, lambda a, b: a > b),
+            "gte": lambda: _compare(value, raw_values, lambda a, b: a >= b),
+            "lt": lambda: _compare(value, raw_values, lambda a, b: a < b),
+            "lte": lambda: _compare(value, raw_values, lambda a, b: a <= b),
         }[op]()
         if not ok:
             return False
